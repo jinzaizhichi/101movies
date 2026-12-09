@@ -9,9 +9,9 @@ VITE_BACKUP_API_ORIGIN = "https://101movies-backup.pages.dev"
 [[d1_databases]]
 binding = "DB"
 database_name = "101movies-sync"
-database_id = "c3be0692-8e08-45b0-8d83-693e2597c5cd"
+database_id = "e54989bc-7d38-4613-9020-6bd0fca7b411"
 
 [[d1_databases]]
 binding = "CATALOG_DB"
 database_name = "101movies-catalog"
-database_id = "035737fb-d33d-47a1-92a3-40d5229dd971"
+database_id = "6e05d014-3ab8-4bbc-92d2-6fee8c02863a"
