@@ -182,6 +182,10 @@ export function mount(container: HTMLElement): ViewCleanup {
   const directToolbar = document.createElement("div");
   directToolbar.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center;";
 
+  const directSiteSelect = document.createElement("select");
+  directSiteSelect.style.cssText = "height:34px;padding:0 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.16);background:#18181b;color:#fff;font-size:13px;outline:none;cursor:pointer;";
+  directSiteSelect.innerHTML = `<option value="senlin">森林资源</option>`;
+
   const directSearchInput = document.createElement("input");
   directSearchInput.type = "text";
   directSearchInput.placeholder = "输入番号 / 女优 / 关键词直搜片源...";
@@ -205,7 +209,7 @@ export function mount(container: HTMLElement): ViewCleanup {
   directNextBtn.textContent = "下一页";
   directNextBtn.style.cssText = "height:32px;padding:0 10px;border-radius:6px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.06);color:#fff;font-size:12px;cursor:pointer;";
 
-  directToolbar.append(directSearchInput, directSearchBtn, directPageInfo, directPrevBtn, directNextBtn);
+  directToolbar.append(directSiteSelect, directSearchInput, directSearchBtn, directPageInfo, directPrevBtn, directNextBtn);
 
   const directClassBar = document.createElement("div");
   directClassBar.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;max-height:92px;overflow-y:auto;padding-right:4px;";
@@ -217,6 +221,8 @@ export function mount(container: HTMLElement): ViewCleanup {
 
   let directActive = false;
   let directLoadedOnce = false;
+  let directSiteId = "senlin";
+  let directSitesLoaded = false;
   let directPage = 1;
   let directPageCount = 1;
   let directTypeId = "";
@@ -255,7 +261,7 @@ export function mount(container: HTMLElement): ViewCleanup {
 
   async function loadDirectVod() {
     directGrid.innerHTML = `<div style="grid-column:1/-1;padding:32px;text-align:center;opacity:0.7;">正在加载片源...</div>`;
-    const qs = new URLSearchParams({ site: "senlin", pg: String(directPage) });
+    const qs = new URLSearchParams({ site: directSiteId, pg: String(directPage) });
     if (directTypeId) qs.set("t", directTypeId);
     if (directWd) qs.set("wd", directWd);
     if (directClasses.length === 0) qs.set("class", "1");
@@ -265,6 +271,17 @@ export function mount(container: HTMLElement): ViewCleanup {
       const data = await res.json();
       if (signal.aborted) return;
 
+      if (Array.isArray(data.sites) && data.sites.length > 0 && !directSitesLoaded) {
+        directSitesLoaded = true;
+        directSiteSelect.innerHTML = "";
+        data.sites.forEach((s: { id: string; name: string }) => {
+          const opt = document.createElement("option");
+          opt.value = s.id;
+          opt.textContent = s.name;
+          if (s.id === directSiteId) opt.selected = true;
+          directSiteSelect.appendChild(opt);
+        });
+      }
       if (Array.isArray(data.classes) && data.classes.length > 0 && directClasses.length === 0) {
         directClasses = data.classes;
       }
@@ -353,6 +370,14 @@ export function mount(container: HTMLElement): ViewCleanup {
       directLoadedOnce = true;
       loadDirectVod();
     }
+  };
+
+  directSiteSelect.onchange = () => {
+    directSiteId = directSiteSelect.value || "senlin";
+    directTypeId = "";
+    directClasses = [];
+    directPage = 1;
+    loadDirectVod();
   };
 
   directSearchBtn.onclick = () => {

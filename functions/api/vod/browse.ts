@@ -167,10 +167,19 @@ export async function handleVodBrowse(
       ? listRes.class
       : [];
 
+    const availableSites = sites
+      .filter((s) => s && s.id && s.api && !s.disabled)
+      .map((s) => ({
+        id: String(s.id),
+        name: String(s.name || s.id),
+        adult: Boolean(s.adult),
+      }));
+
     return {
       status: 200,
       body: {
         site: { id: site.id, name: site.name || site.id },
+        sites: availableSites,
         page: Number(listRes?.page || pg),
         pagecount: Number(listRes?.pagecount || 1),
         total: Number(listRes?.total || items.length),
