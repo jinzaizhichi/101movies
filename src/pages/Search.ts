@@ -1,4 +1,5 @@
 import { api } from "../api";
+import { navigate } from "../router";
 import { createMediaCard } from "../components/MediaCard";
 import { t } from "../i18n";
 import { icons } from "../icons";
@@ -165,13 +166,224 @@ export function mount(container: HTMLElement): ViewCleanup {
   nextBtn.setAttribute("aria-label", t("common.nextPage"));
   nextBtn.innerHTML = icons.chevronRight("page-nav-icon");
 
-  rightWrap.append(prevBtn, nextBtn);
+  const directToggleBtn = document.createElement("button");
+  directToggleBtn.type = "button";
+  directToggleBtn.className = "page-nav-btn direct-vod-toggle";
+  directToggleBtn.style.cssText = "width:auto;padding:0 12px;font-size:12px;font-weight:600;gap:6px;white-space:nowrap;";
+  directToggleBtn.textContent = "直连源库";
+  directToggleBtn.title = "直接浏览与搜索采集站片源（无需 TMDB 匹配）";
+
+  rightWrap.append(directToggleBtn, prevBtn, nextBtn);
   topBar.append(spacer, searchBoxWrap, rightWrap);
+
+  const directPanel = document.createElement("div");
+  directPanel.style.cssText = "display:none;flex-direction:column;gap:12px;padding:8px 24px 24px;max-width:1600px;margin:0 auto;width:100%;box-sizing:border-box;";
+
+  const directToolbar = document.createElement("div");
+  directToolbar.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center;";
+
+  const directSearchInput = document.createElement("input");
+  directSearchInput.type = "text";
+  directSearchInput.placeholder = "输入番号 / 女优 / 关键词直搜片源...";
+  directSearchInput.style.cssText = "flex:1;min-width:220px;max-width:360px;height:34px;padding:0 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.06);color:#fff;font-size:13px;outline:none;";
+
+  const directSearchBtn = document.createElement("button");
+  directSearchBtn.type = "button";
+  directSearchBtn.textContent = "直搜";
+  directSearchBtn.style.cssText = "height:34px;padding:0 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:rgba(255,255,255,0.12);color:#fff;font-size:13px;cursor:pointer;";
+
+  const directPageInfo = document.createElement("span");
+  directPageInfo.style.cssText = "font-size:12px;opacity:0.75;margin-left:auto;";
+
+  const directPrevBtn = document.createElement("button");
+  directPrevBtn.type = "button";
+  directPrevBtn.textContent = "上一页";
+  directPrevBtn.style.cssText = "height:32px;padding:0 10px;border-radius:6px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.06);color:#fff;font-size:12px;cursor:pointer;";
+
+  const directNextBtn = document.createElement("button");
+  directNextBtn.type = "button";
+  directNextBtn.textContent = "下一页";
+  directNextBtn.style.cssText = "height:32px;padding:0 10px;border-radius:6px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.06);color:#fff;font-size:12px;cursor:pointer;";
+
+  directToolbar.append(directSearchInput, directSearchBtn, directPageInfo, directPrevBtn, directNextBtn);
+
+  const directClassBar = document.createElement("div");
+  directClassBar.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;max-height:92px;overflow-y:auto;padding-right:4px;";
+
+  const directGrid = document.createElement("div");
+  directGrid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:14px;margin-top:4px;";
+
+  directPanel.append(directToolbar, directClassBar, directGrid);
+
+  let directActive = false;
+  let directLoadedOnce = false;
+  let directPage = 1;
+  let directPageCount = 1;
+  let directTypeId = "";
+  let directWd = "";
+  let directClasses: Array<{ type_id: string | number; type_name: string }> = [];
+
+  function renderDirectClasses() {
+    directClassBar.innerHTML = "";
+    const allChip = document.createElement("button");
+    allChip.type = "button";
+    allChip.textContent = "全部最新";
+    const isAll = directTypeId === "";
+    allChip.style.cssText = `padding:4px 10px;border-radius:999px;font-size:12px;cursor:pointer;border:1px solid ${isAll ? "#fff" : "rgba(255,255,255,0.14)"};background:${isAll ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.05)"};color:#fff;`;
+    allChip.onclick = () => {
+      directTypeId = "";
+      directPage = 1;
+      loadDirectVod();
+    };
+    directClassBar.appendChild(allChip);
+
+    directClasses.forEach((c) => {
+      const tid = String(c.type_id);
+      const active = directTypeId === tid;
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.textContent = c.type_name;
+      chip.style.cssText = `padding:4px 10px;border-radius:999px;font-size:12px;cursor:pointer;border:1px solid ${active ? "#fff" : "rgba(255,255,255,0.14)"};background:${active ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.05)"};color:#fff;`;
+      chip.onclick = () => {
+        directTypeId = tid;
+        directPage = 1;
+        loadDirectVod();
+      };
+      directClassBar.appendChild(chip);
+    });
+  }
+
+  async function loadDirectVod() {
+    directGrid.innerHTML = `<div style="grid-column:1/-1;padding:32px;text-align:center;opacity:0.7;">正在加载片源...</div>`;
+    const qs = new URLSearchParams({ site: "senlin", pg: String(directPage) });
+    if (directTypeId) qs.set("t", directTypeId);
+    if (directWd) qs.set("wd", directWd);
+    if (directClasses.length === 0) qs.set("class", "1");
+
+    try {
+      const res = await fetch(`/api/vod/browse?${qs.toString()}`, { signal });
+      const data = await res.json();
+      if (signal.aborted) return;
+
+      if (Array.isArray(data.classes) && data.classes.length > 0 && directClasses.length === 0) {
+        directClasses = data.classes;
+      }
+      renderDirectClasses();
+
+      directPage = Number(data.page || 1);
+      directPageCount = Math.max(1, Number(data.pagecount || 1));
+      directPageInfo.textContent = `第 ${directPage} / ${directPageCount} 页（共 ${data.total || 0} 条）`;
+      directPrevBtn.disabled = directPage <= 1;
+      directNextBtn.disabled = directPage >= directPageCount;
+
+      const items = Array.isArray(data.items) ? data.items : [];
+      if (items.length === 0) {
+        directGrid.innerHTML = `<div style="grid-column:1/-1;padding:32px;text-align:center;opacity:0.7;">未找到匹配片源</div>`;
+        return;
+      }
+
+      directGrid.innerHTML = "";
+      items.forEach((item: any) => {
+        const card = document.createElement("div");
+        card.style.cssText = "display:flex;flex-direction:column;gap:6px;cursor:pointer;border-radius:10px;overflow:hidden;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);transition:transform .15s ease;";
+        card.onmouseenter = () => (card.style.transform = "translateY(-2px)");
+        card.onmouseleave = () => (card.style.transform = "none");
+
+        const cover = document.createElement("div");
+        cover.style.cssText = "position:relative;aspect-ratio:16/10;background:#111;overflow:hidden;";
+        if (item.vodPic) {
+          const img = document.createElement("img");
+          img.src = item.vodPic;
+          img.loading = "lazy";
+          img.referrerPolicy = "no-referrer";
+          img.style.cssText = "width:100%;height:100%;object-fit:cover;display:block;";
+          cover.appendChild(img);
+        }
+        const badge = document.createElement("span");
+        badge.textContent = item.typeName || item.vodRemarks || "直连";
+        badge.style.cssText = "position:absolute;top:6px;left:6px;padding:2px 6px;border-radius:4px;background:rgba(0,0,0,0.72);color:#fff;font-size:11px;";
+        cover.appendChild(badge);
+
+        const titleEl = document.createElement("div");
+        titleEl.textContent = item.vodName;
+        titleEl.title = item.vodName;
+        titleEl.style.cssText = "padding:0 8px 8px;font-size:12px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:rgba(255,255,255,0.92);";
+
+        card.append(cover, titleEl);
+        card.onclick = () => {
+          const routeId = `vod:${data.site?.id || "senlin"}:${item.vodId}`;
+          try {
+            sessionStorage.setItem(
+              `direct_vod_payload:${routeId}`,
+              JSON.stringify({
+                details: {
+                  id: routeId,
+                  media_type: "movie",
+                  title: item.vodName,
+                  zh_title: item.vodName,
+                  overview: item.vodBlurb || item.vodName,
+                  backdrop_path: "",
+                  poster_path: "",
+                  release_date: String(item.vodTime || "").slice(0, 10),
+                  vote_average: 0,
+                  genres: item.typeName ? [{ id: Number(item.typeId) || 0, name: item.typeName }] : [],
+                  tagline: item.vodRemarks || "",
+                },
+                source: item.source,
+              })
+            );
+          } catch {}
+          navigate(`/player/movie/${encodeURIComponent(routeId)}`);
+        };
+        directGrid.appendChild(card);
+      });
+    } catch {
+      if (!signal.aborted) {
+        directGrid.innerHTML = `<div style="grid-column:1/-1;padding:32px;text-align:center;color:#f87171;">加载片源失败，请稍后重试</div>`;
+      }
+    }
+  }
+
+  directToggleBtn.onclick = () => {
+    directActive = !directActive;
+    directToggleBtn.style.background = directActive ? "rgba(255,255,255,0.22)" : "";
+    directPanel.style.display = directActive ? "flex" : "none";
+    stage.style.display = directActive ? "none" : "";
+    if (directActive && !directLoadedOnce) {
+      directLoadedOnce = true;
+      loadDirectVod();
+    }
+  };
+
+  directSearchBtn.onclick = () => {
+    directWd = directSearchInput.value.trim();
+    directPage = 1;
+    loadDirectVod();
+  };
+  directSearchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      directWd = directSearchInput.value.trim();
+      directPage = 1;
+      loadDirectVod();
+    }
+  });
+  directPrevBtn.onclick = () => {
+    if (directPage > 1) {
+      directPage -= 1;
+      loadDirectVod();
+    }
+  };
+  directNextBtn.onclick = () => {
+    if (directPage < directPageCount) {
+      directPage += 1;
+      loadDirectVod();
+    }
+  };
 
   const stage = document.createElement("div");
   stage.className = "browse-stage";
 
-  root.append(topBar, stage);
+  root.append(topBar, directPanel, stage);
   container.replaceChildren(root);
 
   function syncClearButton() {

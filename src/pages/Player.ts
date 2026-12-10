@@ -363,8 +363,23 @@ export function mount(
     }
   })();
 
+  const isDirectVod = id.startsWith("vod:");
+  const directVodPayload: {
+    details?: MediaDetails;
+    source?: ResolvedStreamSource;
+  } | null = (() => {
+    if (!isDirectVod) return null;
+    try {
+      const raw = sessionStorage.getItem(`direct_vod_payload:${id}`);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  })();
+
   // Hydrate immediately from details cache or list/history preview so opening a card never flashes a skeleton
-  let fullDetails: MediaDetails | null = api.getCachedDetails(type, id) ?? null;
+  let fullDetails: MediaDetails | null =
+    directVodPayload?.details ?? api.getCachedDetails(type, id) ?? null;
   const previewItem: MediaItem | null = fullDetails
     ? null
     : api.getPreviewItem(type, id) ?? existingHistoryItem ?? null;
@@ -372,7 +387,9 @@ export function mount(
     fullDetails || (previewItem ? { ...previewItem, genres: [], tagline: "" } : null);
 
   const cachedVod = api.getCachedVodStreams(type, id);
-  let defaultSources: ResolvedStreamSource[] = cachedVod?.sources
+  let defaultSources: ResolvedStreamSource[] = directVodPayload?.source
+    ? [directVodPayload.source]
+    : cachedVod?.sources
     ? [...cachedVod.sources]
     : [];
   let manualOverrideSource: ResolvedStreamSource | null = null;
@@ -381,7 +398,7 @@ export function mount(
   let manualRestoreCanceled = false;
   let tmdbSeasonsMeta: TmdbSeasonSummary[] = cachedVod?.tmdbSeasons || [];
   let lastSearchQuery = cachedVod?.searchQuery || "";
-  let resolving = !cachedVod;
+  let resolving = !cachedVod && !directVodPayload?.source;
 
   function rebuildSourcesList() {
     sources = manualOverrideSource
@@ -2976,7 +2993,7 @@ export function mount(
   }
 
   // Fetch full details if not already cached (even when preview rendered immediately)
-  if (!fullDetails) {
+  if (!fullDetails && !isDirectVod) {
     api
       .getDetails(type, id, signal)
       .then((data) => {
@@ -2999,7 +3016,7 @@ export function mount(
   }
 
   function loadVodStreams(bypassCache = false) {
-    if (signal.aborted) return;
+    if (signal.aborted || isDirectVod) return;
     const wasResolving = resolving;
     resolving = true;
     if (!wasResolving) {

@@ -1,4 +1,6 @@
-import "dotenv/config";
+import dotenv from "dotenv";
+dotenv.config({ path: ".env.local", override: true });
+dotenv.config();
 import express from "express";
 import fs from "node:fs/promises";
 import { Readable } from "node:stream";
@@ -14,6 +16,7 @@ import {
   resolveTmdbGenre,
 } from "./functions/_shared/tmdb";
 import { searchTmdbWithVodAvailability } from "./functions/_shared/tmdbSearch";
+import { handleVodBrowse } from "./functions/api/vod/browse";
 import {
   fetchDanmuForMedia,
   getDanmuApiUrl,
@@ -348,6 +351,15 @@ async function startServer() {
       console.error("Failed to fetch danmu:", err);
       return res.json({ comments: [] });
     }
+  });
+
+  app.get("/api/vod/browse", async (req, res) => {
+    const params = new URLSearchParams();
+    for (const [k, v] of Object.entries(req.query)) {
+      if (typeof v === "string") params.set(k, v);
+    }
+    const result = await handleVodBrowse(params, process.env);
+    res.status(result.status).json(result.body);
   });
 
   app.get("/api/vod/resolve", async (req, res) => {

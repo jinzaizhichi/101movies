@@ -80,11 +80,11 @@ export async function searchTmdbWithVodAvailability(
 
   const configs = [
     {
-      url: `${TMDB_BASE_URL}/search/multi?query=${encodeURIComponent(effectiveQuery)}&page=1&api_key=${apiKey}`,
+      url: `${TMDB_BASE_URL}/search/multi?query=${encodeURIComponent(effectiveQuery)}&page=1&include_adult=true&api_key=${apiKey}`,
       isZh: false,
     },
     {
-      url: `${TMDB_BASE_URL}/search/multi?query=${encodeURIComponent(effectiveQuery)}&page=1&language=zh-CN&api_key=${apiKey}`,
+      url: `${TMDB_BASE_URL}/search/multi?query=${encodeURIComponent(effectiveQuery)}&page=1&language=zh-CN&include_adult=true&api_key=${apiKey}`,
       isZh: true,
     },
   ];
