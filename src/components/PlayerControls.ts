@@ -1,5 +1,6 @@
 import { onLangChange, t } from "../i18n";
 import { icons } from "../icons";
+import type { SeekPreviewState } from "./SeekPreview";
 
 export interface PlayerControlsOptions {
   container: HTMLElement;
@@ -8,6 +9,9 @@ export interface PlayerControlsOptions {
   canUpscale: boolean;
   isUpscaleActive: () => boolean;
   onToggleUpscale: () => void;
+  getSurroundChannels?: () => 0 | 6 | 8;
+  isSurroundActive?: () => boolean;
+  onToggleSurround?: () => void;
   isDanmakuAllowed: () => boolean;
   isDanmakuActive: () => boolean;
   onToggleDanmaku?: () => boolean | void;
@@ -17,6 +21,15 @@ export interface PlayerControlsOptions {
   isFullscreen: () => boolean;
   onToggleFullscreen: () => void;
   onVisibilityChange?: (visible: boolean) => void;
+  hasNextEpisode?: () => boolean;
+  onNextEpisode?: () => void;
+  isSeekPreviewAvailable?: () => boolean;
+  onSeekPreviewHover?: (timeSec: number) => void;
+  onSeekPreviewCancel?: () => void;
+  isGuestLocked?: () => boolean;
+  getDisplayPlaybackRate?: () => number;
+  isWatchPartyActive?: () => boolean;
+  onSendReaction?: (id: number) => void;
 }
 
 export interface PlayerControlsController {
@@ -24,6 +37,7 @@ export interface PlayerControlsController {
   syncLang: () => void;
   showControls: (keepOpen?: boolean) => void;
   resetPointerState: () => void;
+  setSeekPreviewState: (state: SeekPreviewState) => void;
   isMenuOpen: () => boolean;
   closeMenu: () => void;
   destroy: () => void;
@@ -61,6 +75,7 @@ export function createPlayerControls(
   let isDraggingSeek = false;
   let dragTime = 0;
   let menuOpen = false;
+  let reactMenuOpen = false;
   let isBuffering = false;
   let activeSeekPointerId: number | null = null;
 
@@ -71,12 +86,16 @@ export function createPlayerControls(
   let touchStartX = 0;
   let touchStartY = 0;
   let touchTapCandidate = false;
+  let previewAvailable = false;
+  let lastHoverX = 0;
+  let lastTrackWidth = 0;
 
   // Memoize SVG icon renders so active elements aren't replaced mid-click
   let lastPlayKey = "";
   let lastCenterKey = "";
   let lastMuteKey = "";
   let lastFsKey = "";
+  let lastSurroundKey = "";
 
   const isRecentTouch = () => Date.now() - lastTouchAt < 700;
 
@@ -125,6 +144,38 @@ export function createPlayerControls(
   progressTooltip.className = "pctrl-progress-tooltip";
   progressTooltip.hidden = true;
 
+  const progressCard = document.createElement("div");
+  progressCard.className = "pctrl-progress-card";
+
+  const progressThumbWrap = document.createElement("div");
+  progressThumbWrap.className = "pctrl-progress-thumb-wrap";
+  progressThumbWrap.hidden = true;
+
+  const progressThumbImg = document.createElement("img");
+  progressThumbImg.className = "pctrl-progress-thumb-img";
+  progressThumbImg.alt = "";
+  progressThumbImg.decoding = "async";
+
+  const progressThumbSpinner = document.createElement("div");
+  progressThumbSpinner.className = "pctrl-progress-thumb-spinner";
+  progressThumbSpinner.setAttribute("aria-hidden", "true");
+  progressThumbSpinner.hidden = true;
+
+  progressThumbWrap.append(progressThumbImg, progressThumbSpinner);
+
+  const progressTimeEl = document.createElement("div");
+  progressTimeEl.className = "pctrl-progress-time";
+  progressTimeEl.textContent = "0:00";
+
+  progressCard.append(progressThumbWrap, progressTimeEl);
+
+  const progressCaret = document.createElement("div");
+  progressCaret.className = "pctrl-progress-caret";
+  progressCaret.setAttribute("aria-hidden", "true");
+  progressCaret.hidden = true;
+
+  progressTooltip.append(progressCard, progressCaret);
+
   progress.append(progressTrack, progressTooltip);
 
   // Controls row
@@ -137,6 +188,12 @@ export function createPlayerControls(
   const playBtn = document.createElement("button");
   playBtn.type = "button";
   playBtn.className = "pctrl-btn pctrl-play-btn";
+
+  const nextEpBtn = document.createElement("button");
+  nextEpBtn.type = "button";
+  nextEpBtn.className = "pctrl-btn pctrl-next-btn";
+  nextEpBtn.innerHTML = icons.skipForward("", 20);
+  nextEpBtn.hidden = true;
 
   const volumeGroup = document.createElement("div");
   volumeGroup.className = "pctrl-volume";
@@ -164,7 +221,7 @@ export function createPlayerControls(
   timeDurEl.textContent = "0:00";
   timeEl.append(timeCurEl, timeSepEl, timeDurEl);
 
-  leftGroup.append(playBtn, volumeGroup, timeEl);
+  leftGroup.append(playBtn, nextEpBtn, volumeGroup, timeEl);
 
   const rightGroup = document.createElement("div");
   rightGroup.className = "pctrl-right";
@@ -184,7 +241,10 @@ export function createPlayerControls(
   speedBtn.className = "pctrl-btn pctrl-speed-btn";
   speedBtn.setAttribute("aria-haspopup", "dialog");
   speedBtn.setAttribute("aria-expanded", "false");
-  speedBtn.textContent = "1x";
+  const speedLabel = document.createElement("span");
+  speedLabel.className = "pctrl-speed-label";
+  speedLabel.textContent = "1x";
+  speedBtn.appendChild(speedLabel);
 
   const menuEl = document.createElement("div");
   menuEl.className = "pctrl-menu";
@@ -227,6 +287,12 @@ export function createPlayerControls(
     upscaleBtn.innerHTML = icons.aiUpscale("", 20);
   }
 
+  // Direct 5.1 / 7.1 Surround toggle button (desktop with multichannel output only)
+  const surroundBtn = document.createElement("button");
+  surroundBtn.type = "button";
+  surroundBtn.className = "pctrl-btn pctrl-surround-btn";
+  surroundBtn.hidden = true;
+
   const pipBtn = document.createElement("button");
   pipBtn.type = "button";
   pipBtn.className = "pctrl-btn pctrl-pip-btn";
@@ -237,15 +303,120 @@ export function createPlayerControls(
   fsBtn.type = "button";
   fsBtn.className = "pctrl-btn pctrl-fs-btn";
 
+  // Centered Watch Party monochrome outline reaction bar (collapses < 960px)
+  const centerGroup = document.createElement("div");
+  centerGroup.className = "pctrl-center";
+  centerGroup.hidden = true;
+
+  const REACT_DEFS: Array<{ id: number; labelKey: "wp.react1" | "wp.react2" | "wp.react3" | "wp.react4" | "wp.react5" | "wp.react6"; renderIcon: () => string }> = [
+    { id: 1, labelKey: "wp.react1", renderIcon: () => icons.reactLaugh("", 20) },
+    { id: 2, labelKey: "wp.react2", renderIcon: () => icons.reactFire("", 20) },
+    { id: 3, labelKey: "wp.react3", renderIcon: () => icons.reactWow("", 20) },
+    { id: 4, labelKey: "wp.react4", renderIcon: () => icons.reactSad("", 20) },
+    { id: 5, labelKey: "wp.react5", renderIcon: () => icons.reactAngry("", 20) },
+    { id: 6, labelKey: "wp.react6", renderIcon: () => icons.reactPoop("", 20) },
+  ];
+
+  const reactBar = document.createElement("div");
+  reactBar.className = "pctrl-react-bar";
+  reactBar.setAttribute("role", "group");
+
+  const reactCompactWrap = document.createElement("div");
+  reactCompactWrap.className = "pctrl-react-compact-wrap";
+
+  const reactToggleBtn = document.createElement("button");
+  reactToggleBtn.type = "button";
+  reactToggleBtn.className = "pctrl-react-toggle";
+  reactToggleBtn.setAttribute("aria-haspopup", "dialog");
+  reactToggleBtn.setAttribute("aria-expanded", "false");
+  reactToggleBtn.innerHTML = icons.reactSmile("", 20);
+
+  const reactMenuEl = document.createElement("div");
+  reactMenuEl.className = "pctrl-react-menu";
+  reactMenuEl.setAttribute("role", "dialog");
+  reactMenuEl.hidden = true;
+
+  const reactButtons: Array<{ id: number; labelKey: typeof REACT_DEFS[number]["labelKey"]; btn: HTMLButtonElement }> = [];
+  const createReactButton = (def: typeof REACT_DEFS[number], closeOnClick: boolean): HTMLButtonElement => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "pctrl-react-btn";
+    btn.dataset.reactId = String(def.id);
+    btn.innerHTML = def.renderIcon();
+    btn.addEventListener(
+      "click",
+      (e) => {
+        e.stopPropagation();
+        options.onSendReaction?.(def.id);
+        if (closeOnClick) {
+          closeReactMenu();
+        }
+        if (e.detail > 0) btn.blur();
+        showControls(true);
+      },
+      { signal }
+    );
+    reactButtons.push({ id: def.id, labelKey: def.labelKey, btn });
+    return btn;
+  };
+
+  REACT_DEFS.forEach((def) => {
+    reactBar.appendChild(createReactButton(def, false));
+    reactMenuEl.appendChild(createReactButton(def, true));
+  });
+  reactCompactWrap.append(reactToggleBtn, reactMenuEl);
+  centerGroup.append(reactBar, reactCompactWrap);
+
   rightGroup.append(danmakuBtn, speedWrap);
   if (upscaleBtn) rightGroup.appendChild(upscaleBtn);
-  rightGroup.append(pipBtn, fsBtn);
+  rightGroup.append(surroundBtn, pipBtn, fsBtn);
 
-  row.append(leftGroup, rightGroup);
+  row.append(leftGroup, centerGroup, rightGroup);
   bar.append(progress, row);
 
   layer.append(hitArea, spinner, centerPlayBtn, bar);
   container.appendChild(layer);
+
+  let reactResizeObserver: ResizeObserver | null = null;
+  const updateReactCompactMode = () => {
+    const w = row.clientWidth;
+    bar.classList.toggle("is-react-compact", w > 0 && w < 960);
+  };
+  if (typeof ResizeObserver !== "undefined") {
+    reactResizeObserver = new ResizeObserver(updateReactCompactMode);
+    reactResizeObserver.observe(row);
+  } else {
+    window.addEventListener("resize", updateReactCompactMode, { signal });
+  }
+  updateReactCompactMode();
+
+  const closeReactMenu = () => {
+    if (!reactMenuOpen) return;
+    reactMenuOpen = false;
+    reactMenuEl.hidden = true;
+    reactToggleBtn.classList.remove("is-open");
+    reactToggleBtn.setAttribute("aria-expanded", "false");
+    showControls(true);
+  };
+
+  reactToggleBtn.addEventListener("mousedown", stopEvent, { signal });
+  reactMenuEl.addEventListener("mousedown", stopEvent, { signal });
+  reactMenuEl.addEventListener("pointerdown", stopEvent, { signal });
+  reactMenuEl.addEventListener("click", stopEvent, { signal });
+  reactToggleBtn.addEventListener(
+    "click",
+    (e) => {
+      e.stopPropagation();
+      if (menuOpen) closeMenu();
+      reactMenuOpen = !reactMenuOpen;
+      reactMenuEl.hidden = !reactMenuOpen;
+      reactToggleBtn.classList.toggle("is-open", reactMenuOpen);
+      reactToggleBtn.setAttribute("aria-expanded", String(reactMenuOpen));
+      if (e.detail > 0) reactToggleBtn.blur();
+      showControls(true);
+    },
+    { signal }
+  );
 
   const isPointOverBar = (clientY: number): boolean => {
     const rect = bar.getBoundingClientRect();
@@ -268,6 +439,8 @@ export function createPlayerControls(
     pointerOverBar = false;
     lastMouseX = -1;
     lastMouseY = -1;
+    progressTooltip.hidden = true;
+    options.onSeekPreviewCancel?.();
   };
 
   const getDuration = (): number => {
@@ -297,7 +470,7 @@ export function createPlayerControls(
     if (destroyed) return;
     clearControlsTimer();
     const pinned =
-      video.paused || video.ended || isDraggingSeek || menuOpen || pointerOverBar;
+      video.paused || video.ended || isDraggingSeek || menuOpen || reactMenuOpen || pointerOverBar;
 
     if (keepOpen || pinned) {
       setControlsVisibleClass(true);
@@ -310,6 +483,7 @@ export function createPlayerControls(
             !video.ended &&
             !isDraggingSeek &&
             !menuOpen &&
+            !reactMenuOpen &&
             !pointerOverBar
           ) {
             setControlsVisibleClass(false);
@@ -322,10 +496,12 @@ export function createPlayerControls(
   };
 
   const hideControlsNow = () => {
-    if (destroyed || video.paused || video.ended || isDraggingSeek || menuOpen) {
+    if (destroyed || video.paused || video.ended || isDraggingSeek || menuOpen || reactMenuOpen) {
       return;
     }
     clearControlsTimer();
+    progressTooltip.hidden = true;
+    options.onSeekPreviewCancel?.();
     setControlsVisibleClass(false);
   };
 
@@ -426,11 +602,18 @@ export function createPlayerControls(
     danmakuBtn.setAttribute("aria-label", dmLabel);
     danmakuBtn.title = dmLabel;
 
-    const rate = video.playbackRate || 1;
-    speedBtn.textContent = `${rate}x`;
+    const rate = options.getDisplayPlaybackRate
+      ? options.getDisplayPlaybackRate()
+      : video.playbackRate || 1;
+    const guestLocked = Boolean(options.isGuestLocked?.());
+    speedLabel.textContent = `${rate}x`;
+    speedBtn.disabled = guestLocked;
     speedBtn.classList.toggle("is-active", Math.abs(rate - 1) >= 0.01);
     speedBtn.setAttribute("aria-label", t("player.speedAria"));
     speedBtn.title = t("player.speedAria");
+    if (guestLocked && menuOpen) {
+      closeMenu();
+    }
 
     speedPills.forEach((item) => {
       const isCurrent = Math.abs(item.rate - rate) < 0.01;
@@ -438,16 +621,38 @@ export function createPlayerControls(
       item.btn.setAttribute("aria-pressed", String(isCurrent));
     });
 
+    const pipAllowed = Boolean(options.isPipSupported?.());
+    const pipActive = pipAllowed && Boolean(options.isPipActive?.());
+
     if (upscaleBtn) {
-      const upActive = Boolean(options.canUpscale && options.isUpscaleActive());
+      upscaleBtn.disabled = pipActive;
+      const upActive =
+        !pipActive && Boolean(options.canUpscale && options.isUpscaleActive());
       upscaleBtn.classList.toggle("is-active", upActive);
       upscaleBtn.setAttribute("aria-pressed", String(upActive));
       upscaleBtn.setAttribute("aria-label", t("player.upscaleAria"));
       upscaleBtn.title = t("player.upscaleAria");
     }
 
-    const pipAllowed = Boolean(options.isPipSupported?.());
-    const pipActive = pipAllowed && Boolean(options.isPipActive?.());
+    const surCh = options.getSurroundChannels?.() || 0;
+    const surAllowed = surCh >= 6;
+    surroundBtn.hidden = !surAllowed;
+    if (surAllowed) {
+      const surKey = surCh >= 8 ? "71" : "51";
+      if (surKey !== lastSurroundKey) {
+        lastSurroundKey = surKey;
+        surroundBtn.innerHTML =
+          surCh >= 8 ? icons.surround71("", 20) : icons.surround51("", 20);
+      }
+      const surActive = Boolean(options.isSurroundActive?.());
+      surroundBtn.classList.toggle("is-active", surActive);
+      surroundBtn.setAttribute("aria-pressed", String(surActive));
+      const surLabel =
+        surCh >= 8 ? t("player.surround71Aria") : t("player.surround51Aria");
+      surroundBtn.setAttribute("aria-label", surLabel);
+      surroundBtn.title = surLabel;
+    }
+
     pipBtn.hidden = !pipAllowed;
     pipBtn.classList.toggle("is-active", pipActive);
     pipBtn.setAttribute("aria-pressed", String(pipActive));
@@ -456,9 +661,16 @@ export function createPlayerControls(
       : t("player.enterPipAria");
     pipBtn.setAttribute("aria-label", pipLabel);
     pipBtn.title = pipLabel;
+
+    const wpActive = Boolean(options.isWatchPartyActive?.());
+    centerGroup.hidden = !wpActive;
+    if (!wpActive && reactMenuOpen) {
+      closeReactMenu();
+    }
   };
 
   const syncPlaybackStatusVisual = () => {
+    const guestLocked = Boolean(options.isGuestLocked?.());
     const isPaused = video.paused || video.ended;
     const playKey = isPaused ? "play" : "pause";
     if (playKey !== lastPlayKey) {
@@ -466,8 +678,19 @@ export function createPlayerControls(
       playBtn.innerHTML = isPaused ? icons.play("", 20) : icons.pause("", 20);
     }
     const playLabel = isPaused ? t("player.playAria") : t("player.pauseAria");
+    playBtn.disabled = guestLocked;
     playBtn.setAttribute("aria-label", playLabel);
     playBtn.title = playLabel;
+
+    progress.classList.toggle("is-wp-locked", guestLocked);
+    progress.tabIndex = guestLocked ? -1 : 0;
+
+    const showNextEp = Boolean(options.onNextEpisode);
+    nextEpBtn.hidden = !showNextEp;
+    nextEpBtn.disabled = guestLocked || (showNextEp && !options.hasNextEpisode?.());
+    const nextEpLabel = t("player.nextEpisodeAria");
+    nextEpBtn.setAttribute("aria-label", nextEpLabel);
+    nextEpBtn.title = nextEpLabel;
 
     const centerKey = video.ended ? "replay" : "play";
     if (centerKey !== lastCenterKey) {
@@ -478,7 +701,10 @@ export function createPlayerControls(
     }
     centerPlayBtn.setAttribute("aria-label", t("player.playAria"));
     const showCenterPlay =
-      video.paused && !isDraggingSeek && (video.ended || video.readyState >= 1);
+      !guestLocked &&
+      video.paused &&
+      !isDraggingSeek &&
+      (video.ended || video.readyState >= 1);
     centerPlayBtn.hidden = !showCenterPlay;
 
     const showSpin =
@@ -506,6 +732,16 @@ export function createPlayerControls(
     progress.setAttribute("aria-label", t("player.seekAria"));
     volSlider.setAttribute("aria-label", t("player.volumeAria"));
     menuEl.setAttribute("aria-label", t("player.speedAria"));
+    const reactGroupLabel = t("wp.reactionsAria");
+    reactBar.setAttribute("aria-label", reactGroupLabel);
+    reactMenuEl.setAttribute("aria-label", reactGroupLabel);
+    reactToggleBtn.setAttribute("aria-label", reactGroupLabel);
+    reactToggleBtn.title = reactGroupLabel;
+    reactButtons.forEach((entry) => {
+      const label = `${t(entry.labelKey)} (${entry.id})`;
+      entry.btn.setAttribute("aria-label", label);
+      entry.btn.title = label;
+    });
     syncPlaybackStatusVisual();
     syncVolumeVisual();
     syncRightControls();
@@ -520,6 +756,7 @@ export function createPlayerControls(
   };
 
   const togglePlay = () => {
+    if (options.isGuestLocked?.()) return;
     if (video.paused || video.ended) {
       video.play().catch(() => {});
     } else {
@@ -528,7 +765,7 @@ export function createPlayerControls(
   };
 
   // Prevent bar/menu clicks from bubbling into hitArea or container handlers
-  [bar, menuEl, centerPlayBtn].forEach((el) => {
+  ([bar, menuEl, centerPlayBtn] as HTMLElement[]).forEach((el) => {
     el.addEventListener(
       "pointerdown",
       (e: PointerEvent) => {
@@ -571,6 +808,18 @@ export function createPlayerControls(
       e.stopPropagation();
       togglePlay();
       if (e.detail > 0) playBtn.blur();
+      showControls(true);
+    },
+    { signal }
+  );
+
+  nextEpBtn.addEventListener(
+    "click",
+    (e) => {
+      e.stopPropagation();
+      closeMenu();
+      options.onNextEpisode?.();
+      if (e.detail > 0) nextEpBtn.blur();
       showControls(true);
     },
     { signal }
@@ -661,6 +910,19 @@ export function createPlayerControls(
     );
   }
 
+  surroundBtn.addEventListener(
+    "click",
+    (e) => {
+      e.stopPropagation();
+      closeMenu();
+      options.onToggleSurround?.();
+      syncRightControls();
+      if (e.detail > 0) surroundBtn.blur();
+      showControls(true);
+    },
+    { signal }
+  );
+
   pipBtn.addEventListener(
     "click",
     (e) => {
@@ -694,24 +956,99 @@ export function createPlayerControls(
     return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
   };
 
+  const positionTooltip = (hoverX: number, trackWidth: number) => {
+    if (trackWidth <= 0) return;
+    lastHoverX = hoverX;
+    lastTrackWidth = trackWidth;
+    progressTooltip.hidden = false;
+    const cardW = progressTooltip.offsetWidth || (previewAvailable ? 224 : 40);
+    const halfW = Math.ceil(cardW / 2) + 4;
+    const centerX =
+      trackWidth <= halfW * 2
+        ? trackWidth / 2
+        : Math.max(halfW, Math.min(trackWidth - halfW, hoverX));
+    progressTooltip.style.left = `${centerX}px`;
+    if (previewAvailable) {
+      const cardLeft = centerX - cardW / 2;
+      const rawCaretX = hoverX - cardLeft;
+      const minCaretX = 26;
+      const maxCaretX = cardW - minCaretX;
+      const inFlatEdge =
+        maxCaretX >= minCaretX &&
+        rawCaretX >= minCaretX &&
+        rawCaretX <= maxCaretX;
+      progressCaret.classList.toggle("is-hidden", !inFlatEdge);
+      if (inFlatEdge) {
+        progressCaret.style.left = `${rawCaretX}px`;
+      }
+    }
+  };
+
+  const setPreviewCardVisuals = (
+    available: boolean,
+    loading: boolean,
+    imageUrl: string | null
+  ) => {
+    previewAvailable = available;
+    progressTooltip.classList.toggle("has-preview", available);
+    progressThumbWrap.hidden = !available;
+    progressCaret.hidden = !available;
+    if (!available) {
+      progressTooltip.classList.remove("has-frame", "is-loading");
+      progressThumbSpinner.hidden = true;
+      if (progressThumbImg.getAttribute("src")) {
+        progressThumbImg.removeAttribute("src");
+      }
+    } else {
+      if (imageUrl) {
+        if (progressThumbImg.src !== imageUrl) {
+          progressThumbImg.src = imageUrl;
+        }
+        progressTooltip.classList.add("has-frame");
+      } else {
+        progressTooltip.classList.remove("has-frame");
+        if (progressThumbImg.getAttribute("src")) {
+          progressThumbImg.removeAttribute("src");
+        }
+      }
+      progressTooltip.classList.toggle("is-loading", loading);
+      progressThumbSpinner.hidden = !loading;
+    }
+    if (!progressTooltip.hidden && lastTrackWidth > 0) {
+      positionTooltip(lastHoverX, lastTrackWidth);
+    }
+  };
+
+  const setSeekPreviewState = (state: SeekPreviewState) => {
+    if (destroyed) return;
+    setPreviewCardVisuals(state.available, state.loading, state.imageUrl);
+  };
+
   const updateTooltip = (clientX: number) => {
     const dur = getDuration();
     if (dur <= 0) {
       progressTooltip.hidden = true;
+      options.onSeekPreviewCancel?.();
       return;
     }
     const rect = progress.getBoundingClientRect();
     const ratio = computeProgressRatio(clientX);
     const hoverTime = ratio * dur;
-    progressTooltip.textContent = formatTime(hoverTime);
-    const px = Math.max(20, Math.min(rect.width - 20, ratio * rect.width));
-    progressTooltip.style.left = `${px}px`;
-    progressTooltip.hidden = false;
+    const canPreview = Boolean(options.isSeekPreviewAvailable?.());
+    if (canPreview !== previewAvailable) {
+      setPreviewCardVisuals(canPreview, false, null);
+    }
+    progressTimeEl.textContent = formatTime(hoverTime);
+    positionTooltip(ratio * rect.width, rect.width);
+    if (canPreview) {
+      options.onSeekPreviewHover?.(hoverTime);
+    }
   };
 
   progress.addEventListener(
     "pointerdown",
     (e: PointerEvent) => {
+      if (options.isGuestLocked?.()) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.pointerType === "touch") {
@@ -767,15 +1104,26 @@ export function createPlayerControls(
         progress.releasePointerCapture(e.pointerId);
       }
     } catch {}
+    options.onSeekPreviewCancel?.();
     const dur = getDuration();
     if (dur > 0) {
       try {
         video.currentTime = Math.max(0, Math.min(dur, dragTime));
       } catch {}
     }
+    const rect = progress.getBoundingClientRect();
+    const outsideProgress =
+      rect.width <= 0 ||
+      e.clientX < rect.left ||
+      e.clientX > rect.right ||
+      e.clientY < rect.top ||
+      e.clientY > rect.bottom;
     if (e.pointerType === "touch") {
       lastTouchAt = Date.now();
       pointerOverBar = false;
+      progressTooltip.hidden = true;
+    } else if (isRecentTouch() || outsideProgress) {
+      progressTooltip.hidden = true;
     }
     syncState();
     showControls(true);
@@ -788,6 +1136,7 @@ export function createPlayerControls(
     () => {
       if (!isDraggingSeek) {
         progressTooltip.hidden = true;
+        options.onSeekPreviewCancel?.();
       }
     },
     { signal }
@@ -796,6 +1145,7 @@ export function createPlayerControls(
   progress.addEventListener(
     "keydown",
     (e: KeyboardEvent) => {
+      if (options.isGuestLocked?.()) return;
       const dur = getDuration();
       if (dur <= 0) return;
       if (e.code === "ArrowLeft") {
@@ -883,7 +1233,10 @@ export function createPlayerControls(
       if (singleClickTimer) clearTimeout(singleClickTimer);
       singleClickTimer = setTimeout(() => {
         singleClickTimer = null;
-        if (!destroyed) togglePlay();
+        if (!destroyed) {
+          if (options.isGuestLocked?.()) showControls(true);
+          else togglePlay();
+        }
       }, 180);
     },
     { signal }
@@ -968,17 +1321,21 @@ export function createPlayerControls(
   // Show control bar when navigating inside via Smart TV / keyboard focus
   container.addEventListener("focusin", () => showControls(true), { signal });
 
-  // Outside click & Escape/Back close speed popover
+  // Outside click & Escape/Back close speed and reaction popovers
   document.addEventListener(
     "pointerdown",
     (e: PointerEvent) => {
-      if (!menuOpen) return;
       const target = e.target as Node | null;
-      if (target && (menuEl.contains(target) || speedBtn.contains(target))) {
-        return;
+      if (menuOpen && !(target && (menuEl.contains(target) || speedBtn.contains(target)))) {
+        menuDismissedAt = Date.now();
+        closeMenu();
       }
-      menuDismissedAt = Date.now();
-      closeMenu();
+      if (
+        reactMenuOpen &&
+        !(target && (reactMenuEl.contains(target) || reactToggleBtn.contains(target)))
+      ) {
+        closeReactMenu();
+      }
     },
     { capture: true, signal }
   );
@@ -993,10 +1350,11 @@ export function createPlayerControls(
         e.key === "GoBack" ||
         e.keyCode === 10009 ||
         e.key === "XF86Back";
-      if (isBackOrEscape && menuOpen) {
+      if (isBackOrEscape && (menuOpen || reactMenuOpen)) {
         e.preventDefault();
-        e.stopPropagation();
-        closeMenu(true);
+        e.stopImmediatePropagation();
+        if (menuOpen) closeMenu(true);
+        if (reactMenuOpen) closeReactMenu();
         return;
       }
       if (
@@ -1060,12 +1418,15 @@ export function createPlayerControls(
     syncLang,
     showControls,
     resetPointerState,
+    setSeekPreviewState,
     isMenuOpen: () => menuOpen,
     closeMenu,
     destroy() {
       if (destroyed) return;
       destroyed = true;
       clearControlsTimer();
+      reactResizeObserver?.disconnect();
+      reactResizeObserver = null;
       if (singleClickTimer) {
         clearTimeout(singleClickTimer);
         singleClickTimer = null;

@@ -1,4 +1,9 @@
-import { api } from "../api";
+import { api, appendApiToken } from "../api";
+import { hasPendingBrowseFocus, tryRestoreBrowseFocus } from "../browseFocus";
+import {
+  BOOKMARK_PAGE_HOST,
+  BOOKMARK_PAGE_URL,
+} from "../components/BookmarkModal";
 import { navigate } from "../router";
 import { createMediaCard } from "../components/MediaCard";
 import { t } from "../i18n";
@@ -12,13 +17,16 @@ import {
   attachHorizontalSwipe,
   attachWheelPagination,
   cn,
+  copyTextWithFallback,
   escapeHtml,
   observeResponsiveGrid,
   renderSkeletonCards,
 } from "../utils";
 import type { ViewCleanup } from "./Home";
+import authorNoteRaw from "../../NOTE.txt?raw";
 
-const CONTACT_EMAIL = "helloworld.sandbox875@passinbox.com";
+const CONTACT_EMAIL = "email@101movies.cc";
+const AUTHOR_NOTE = authorNoteRaw.trim();
 
 interface PulseStats {
   views: number;
@@ -47,39 +55,6 @@ function formatCompactParts(val: number): { num: string; unit: string } {
   return { num: String(n), unit: "" };
 }
 
-function copyTextWithFallback(text: string): Promise<boolean> {
-  if (
-    typeof navigator !== "undefined" &&
-    navigator.clipboard &&
-    typeof navigator.clipboard.writeText === "function"
-  ) {
-    return navigator.clipboard
-      .writeText(text)
-      .then(() => true)
-      .catch(() => fallbackExecCopy(text));
-  }
-  return Promise.resolve(fallbackExecCopy(text));
-}
-
-function fallbackExecCopy(text: string): boolean {
-  if (typeof document === "undefined") return false;
-  try {
-    const ta = document.createElement("textarea");
-    ta.value = text;
-    ta.setAttribute("readonly", "");
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    ta.style.left = "-9999px";
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand("copy");
-    ta.remove();
-    return Boolean(ok);
-  } catch {
-    return false;
-  }
-}
-
 export function mount(container: HTMLElement): ViewCleanup {
   const ac = new AbortController();
   const { signal } = ac;
@@ -89,6 +64,35 @@ export function mount(container: HTMLElement): ViewCleanup {
       ? (new URLSearchParams(window.location.search).get("q") || "").trim()
       : "";
 
+  const SEARCH_PAGE_KEY = "search_page";
+  const SEARCH_PAGE_QUERY_KEY = "search_page_query";
+
+  function readSavedSearchPage(q: string): number {
+    const trimmed = q.trim();
+    if (!trimmed) return 0;
+    try {
+      const savedQ = sessionStorage.getItem(SEARCH_PAGE_QUERY_KEY) || "";
+      if (savedQ !== trimmed) return 0;
+      const n = parseInt(sessionStorage.getItem(SEARCH_PAGE_KEY) || "0", 10);
+      return Number.isFinite(n) && n >= 0 ? n : 0;
+    } catch {
+      return 0;
+    }
+  }
+
+  function saveSearchPage(q: string, p: number) {
+    const trimmed = q.trim();
+    try {
+      if (!trimmed || p <= 0) {
+        sessionStorage.removeItem(SEARCH_PAGE_KEY);
+        sessionStorage.removeItem(SEARCH_PAGE_QUERY_KEY);
+      } else {
+        sessionStorage.setItem(SEARCH_PAGE_QUERY_KEY, trimmed);
+        sessionStorage.setItem(SEARCH_PAGE_KEY, String(p));
+      }
+    } catch {}
+  }
+
   let query = urlQuery || cachedSearchQuery;
   let results: MediaItem[] = urlQuery
     ? urlQuery === cachedSearchQuery && cachedSearchResults.length > 0
@@ -97,7 +101,7 @@ export function mount(container: HTMLElement): ViewCleanup {
     : cachedSearchResults;
   let loading = false;
   let hasError = false;
-  let page = 0;
+  let page = readSavedSearchPage(query);
   let isComposing = false;
 
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -111,7 +115,7 @@ export function mount(container: HTMLElement): ViewCleanup {
       gridState = next;
       renderStage();
     },
-    signal
+    signal,
   );
 
   // Build static shell
@@ -169,7 +173,8 @@ export function mount(container: HTMLElement): ViewCleanup {
   const directToggleBtn = document.createElement("button");
   directToggleBtn.type = "button";
   directToggleBtn.className = "page-nav-btn direct-vod-toggle";
-  directToggleBtn.style.cssText = "width:auto;padding:0 12px;font-size:12px;font-weight:600;gap:6px;white-space:nowrap;";
+  directToggleBtn.style.cssText =
+    "width:auto;padding:0 12px;font-size:12px;font-weight:600;gap:6px;white-space:nowrap;";
   directToggleBtn.textContent = "直连源库";
   directToggleBtn.title = "直接浏览与搜索采集站片源（无需 TMDB 匹配）";
 
@@ -177,45 +182,62 @@ export function mount(container: HTMLElement): ViewCleanup {
   topBar.append(spacer, searchBoxWrap, rightWrap);
 
   const directPanel = document.createElement("div");
-  directPanel.style.cssText = "display:none;flex-direction:column;gap:12px;padding:8px 24px 24px;max-width:1600px;margin:0 auto;width:100%;box-sizing:border-box;";
+  directPanel.style.cssText =
+    "display:none;flex-direction:column;gap:12px;padding:8px 24px 24px;max-width:1600px;margin:0 auto;width:100%;box-sizing:border-box;";
 
   const directToolbar = document.createElement("div");
-  directToolbar.style.cssText = "display:flex;flex-wrap:wrap;gap:8px;align-items:center;";
+  directToolbar.style.cssText =
+    "display:flex;flex-wrap:wrap;gap:8px;align-items:center;";
 
   const directSiteSelect = document.createElement("select");
-  directSiteSelect.style.cssText = "height:34px;padding:0 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.16);background:#18181b;color:#fff;font-size:13px;outline:none;cursor:pointer;";
+  directSiteSelect.style.cssText =
+    "height:34px;padding:0 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.16);background:#18181b;color:#fff;font-size:13px;outline:none;cursor:pointer;";
   directSiteSelect.innerHTML = `<option value="senlin">森林资源</option>`;
 
   const directSearchInput = document.createElement("input");
   directSearchInput.type = "text";
   directSearchInput.placeholder = "输入番号 / 女优 / 关键词直搜片源...";
-  directSearchInput.style.cssText = "flex:1;min-width:220px;max-width:360px;height:34px;padding:0 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.06);color:#fff;font-size:13px;outline:none;";
+  directSearchInput.style.cssText =
+    "flex:1;min-width:220px;max-width:360px;height:34px;padding:0 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.06);color:#fff;font-size:13px;outline:none;";
 
   const directSearchBtn = document.createElement("button");
   directSearchBtn.type = "button";
   directSearchBtn.textContent = "直搜";
-  directSearchBtn.style.cssText = "height:34px;padding:0 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:rgba(255,255,255,0.12);color:#fff;font-size:13px;cursor:pointer;";
+  directSearchBtn.style.cssText =
+    "height:34px;padding:0 14px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:rgba(255,255,255,0.12);color:#fff;font-size:13px;cursor:pointer;";
 
   const directPageInfo = document.createElement("span");
-  directPageInfo.style.cssText = "font-size:12px;opacity:0.75;margin-left:auto;";
+  directPageInfo.style.cssText =
+    "font-size:12px;opacity:0.75;margin-left:auto;";
 
   const directPrevBtn = document.createElement("button");
   directPrevBtn.type = "button";
   directPrevBtn.textContent = "上一页";
-  directPrevBtn.style.cssText = "height:32px;padding:0 10px;border-radius:6px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.06);color:#fff;font-size:12px;cursor:pointer;";
+  directPrevBtn.style.cssText =
+    "height:32px;padding:0 10px;border-radius:6px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.06);color:#fff;font-size:12px;cursor:pointer;";
 
   const directNextBtn = document.createElement("button");
   directNextBtn.type = "button";
   directNextBtn.textContent = "下一页";
-  directNextBtn.style.cssText = "height:32px;padding:0 10px;border-radius:6px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.06);color:#fff;font-size:12px;cursor:pointer;";
+  directNextBtn.style.cssText =
+    "height:32px;padding:0 10px;border-radius:6px;border:1px solid rgba(255,255,255,0.16);background:rgba(255,255,255,0.06);color:#fff;font-size:12px;cursor:pointer;";
 
-  directToolbar.append(directSiteSelect, directSearchInput, directSearchBtn, directPageInfo, directPrevBtn, directNextBtn);
+  directToolbar.append(
+    directSiteSelect,
+    directSearchInput,
+    directSearchBtn,
+    directPageInfo,
+    directPrevBtn,
+    directNextBtn,
+  );
 
   const directClassBar = document.createElement("div");
-  directClassBar.style.cssText = "display:flex;flex-wrap:wrap;gap:6px;max-height:92px;overflow-y:auto;padding-right:4px;";
+  directClassBar.style.cssText =
+    "display:flex;flex-wrap:wrap;gap:6px;max-height:92px;overflow-y:auto;padding-right:4px;";
 
   const directGrid = document.createElement("div");
-  directGrid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:14px;margin-top:4px;";
+  directGrid.style.cssText =
+    "display:grid;grid-template-columns:repeat(auto-fill,minmax(175px,1fr));gap:14px;margin-top:4px;";
 
   directPanel.append(directToolbar, directClassBar, directGrid);
 
@@ -227,7 +249,8 @@ export function mount(container: HTMLElement): ViewCleanup {
   let directPageCount = 1;
   let directTypeId = "";
   let directWd = "";
-  let directClasses: Array<{ type_id: string | number; type_name: string }> = [];
+  let directClasses: Array<{ type_id: string | number; type_name: string }> =
+    [];
 
   function renderDirectClasses() {
     directClassBar.innerHTML = "";
@@ -261,7 +284,10 @@ export function mount(container: HTMLElement): ViewCleanup {
 
   async function loadDirectVod() {
     directGrid.innerHTML = `<div style="grid-column:1/-1;padding:32px;text-align:center;opacity:0.7;">正在加载片源...</div>`;
-    const qs = new URLSearchParams({ site: directSiteId, pg: String(directPage) });
+    const qs = new URLSearchParams({
+      site: directSiteId,
+      pg: String(directPage),
+    });
     if (directTypeId) qs.set("t", directTypeId);
     if (directWd) qs.set("wd", directWd);
     if (directClasses.length === 0) qs.set("class", "1");
@@ -271,7 +297,11 @@ export function mount(container: HTMLElement): ViewCleanup {
       const data = await res.json();
       if (signal.aborted) return;
 
-      if (Array.isArray(data.sites) && data.sites.length > 0 && !directSitesLoaded) {
+      if (
+        Array.isArray(data.sites) &&
+        data.sites.length > 0 &&
+        !directSitesLoaded
+      ) {
         directSitesLoaded = true;
         directSiteSelect.innerHTML = "";
         data.sites.forEach((s: { id: string; name: string }) => {
@@ -282,7 +312,11 @@ export function mount(container: HTMLElement): ViewCleanup {
           directSiteSelect.appendChild(opt);
         });
       }
-      if (Array.isArray(data.classes) && data.classes.length > 0 && directClasses.length === 0) {
+      if (
+        Array.isArray(data.classes) &&
+        data.classes.length > 0 &&
+        directClasses.length === 0
+      ) {
         directClasses = data.classes;
       }
       renderDirectClasses();
@@ -302,29 +336,34 @@ export function mount(container: HTMLElement): ViewCleanup {
       directGrid.innerHTML = "";
       items.forEach((item: any) => {
         const card = document.createElement("div");
-        card.style.cssText = "display:flex;flex-direction:column;gap:6px;cursor:pointer;border-radius:10px;overflow:hidden;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);transition:transform .15s ease;";
+        card.style.cssText =
+          "display:flex;flex-direction:column;gap:6px;cursor:pointer;border-radius:10px;overflow:hidden;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);transition:transform .15s ease;";
         card.onmouseenter = () => (card.style.transform = "translateY(-2px)");
         card.onmouseleave = () => (card.style.transform = "none");
 
         const cover = document.createElement("div");
-        cover.style.cssText = "position:relative;aspect-ratio:16/10;background:#111;overflow:hidden;";
+        cover.style.cssText =
+          "position:relative;aspect-ratio:16/10;background:#111;overflow:hidden;";
         if (item.vodPic) {
           const img = document.createElement("img");
           img.src = item.vodPic;
           img.loading = "lazy";
           img.referrerPolicy = "no-referrer";
-          img.style.cssText = "width:100%;height:100%;object-fit:cover;display:block;";
+          img.style.cssText =
+            "width:100%;height:100%;object-fit:cover;display:block;";
           cover.appendChild(img);
         }
         const badge = document.createElement("span");
         badge.textContent = item.typeName || item.vodRemarks || "直连";
-        badge.style.cssText = "position:absolute;top:6px;left:6px;padding:2px 6px;border-radius:4px;background:rgba(0,0,0,0.72);color:#fff;font-size:11px;";
+        badge.style.cssText =
+          "position:absolute;top:6px;left:6px;padding:2px 6px;border-radius:4px;background:rgba(0,0,0,0.72);color:#fff;font-size:11px;";
         cover.appendChild(badge);
 
         const titleEl = document.createElement("div");
         titleEl.textContent = item.vodName;
         titleEl.title = item.vodName;
-        titleEl.style.cssText = "padding:0 8px 8px;font-size:12px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:rgba(255,255,255,0.92);";
+        titleEl.style.cssText =
+          "padding:0 8px 8px;font-size:12px;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:rgba(255,255,255,0.92);";
 
         card.append(cover, titleEl);
         card.onclick = () => {
@@ -343,11 +382,13 @@ export function mount(container: HTMLElement): ViewCleanup {
                   poster_path: "",
                   release_date: String(item.vodTime || "").slice(0, 10),
                   vote_average: 0,
-                  genres: item.typeName ? [{ id: Number(item.typeId) || 0, name: item.typeName }] : [],
+                  genres: item.typeName
+                    ? [{ id: Number(item.typeId) || 0, name: item.typeName }]
+                    : [],
                   tagline: item.vodRemarks || "",
                 },
                 source: item.source,
-              })
+              }),
             );
           } catch {}
           navigate(`/player/movie/${encodeURIComponent(routeId)}`);
@@ -363,7 +404,9 @@ export function mount(container: HTMLElement): ViewCleanup {
 
   directToggleBtn.onclick = () => {
     directActive = !directActive;
-    directToggleBtn.style.background = directActive ? "rgba(255,255,255,0.22)" : "";
+    directToggleBtn.style.background = directActive
+      ? "rgba(255,255,255,0.22)"
+      : "";
     directPanel.style.display = directActive ? "flex" : "none";
     stage.style.display = directActive ? "none" : "";
     if (directActive && !directLoadedOnce) {
@@ -452,18 +495,20 @@ export function mount(container: HTMLElement): ViewCleanup {
       loading = false;
       hasError = false;
       page = 0;
+      saveSearchPage("", 0);
       input.value = "";
       syncSearchUrl("");
       syncClearButton();
       renderStage();
       focusInputWithoutScroll();
     },
-    { signal }
+    { signal },
   );
 
   const goPrev = () => {
     if (!loading && page > 0) {
       page -= 1;
+      saveSearchPage(cachedSearchQuery || query, page);
       renderStage();
     }
   };
@@ -473,6 +518,7 @@ export function mount(container: HTMLElement): ViewCleanup {
     const totalPages = Math.ceil(results.length / itemsPerPage);
     if (!loading && page < totalPages - 1) {
       page += 1;
+      saveSearchPage(cachedSearchQuery || query, page);
       renderStage();
     }
   };
@@ -488,7 +534,7 @@ export function mount(container: HTMLElement): ViewCleanup {
     () => loading,
     goNext,
     goPrev,
-    signal
+    signal,
   );
 
   function syncSearchUrl(raw: string) {
@@ -529,7 +575,7 @@ export function mount(container: HTMLElement): ViewCleanup {
           (item) =>
             item.media_type === "movie" ||
             item.media_type === "tv" ||
-            !item.media_type
+            !item.media_type,
         );
         cachedSearchQuery = trimmed;
         cachedSearchResults = filtered;
@@ -567,12 +613,14 @@ export function mount(container: HTMLElement): ViewCleanup {
       results = cachedSearchResults;
       loading = false;
       hasError = false;
+      page = readSavedSearchPage(trimmed);
       syncSearchUrl(trimmed);
       renderStage();
       return;
     }
 
     page = 0;
+    saveSearchPage(trimmed, 0);
     hasError = false;
 
     const isShortNonCjk =
@@ -605,7 +653,7 @@ export function mount(container: HTMLElement): ViewCleanup {
     () => {
       isComposing = true;
     },
-    { signal }
+    { signal },
   );
 
   input.addEventListener(
@@ -614,7 +662,7 @@ export function mount(container: HTMLElement): ViewCleanup {
       isComposing = false;
       handleQueryChange(input.value);
     },
-    { signal }
+    { signal },
   );
 
   input.addEventListener(
@@ -627,7 +675,7 @@ export function mount(container: HTMLElement): ViewCleanup {
       }
       handleQueryChange(input.value);
     },
-    { signal }
+    { signal },
   );
 
   function renderStage() {
@@ -644,6 +692,7 @@ export function mount(container: HTMLElement): ViewCleanup {
 
     if (page >= totalPages && totalPages > 0) {
       page = Math.max(0, totalPages - 1);
+      saveSearchPage(cachedSearchQuery || query, page);
     }
 
     prevBtn.disabled = loading || page <= 0;
@@ -654,7 +703,7 @@ export function mount(container: HTMLElement): ViewCleanup {
       grid.className = cn(
         "media-grid",
         GRID_COLS_CLASS[gridState.colsPerRow] || "grid-cols-6",
-        GRID_ROWS_CLASS[gridState.rowsPerPage] || "grid-rows-2"
+        GRID_ROWS_CLASS[gridState.rowsPerPage] || "grid-rows-2",
       );
       grid.style.maxHeight = gridState.maxGridHeight
         ? `${gridState.maxGridHeight}px`
@@ -666,7 +715,7 @@ export function mount(container: HTMLElement): ViewCleanup {
 
     const visibleResults = results.slice(
       page * itemsPerPage,
-      (page + 1) * itemsPerPage
+      (page + 1) * itemsPerPage,
     );
 
     if (visibleResults.length > 0) {
@@ -674,14 +723,17 @@ export function mount(container: HTMLElement): ViewCleanup {
       grid.className = cn(
         "media-grid",
         GRID_COLS_CLASS[gridState.colsPerRow] || "grid-cols-6",
-        GRID_ROWS_CLASS[gridState.rowsPerPage] || "grid-rows-2"
+        GRID_ROWS_CLASS[gridState.rowsPerPage] || "grid-rows-2",
       );
       grid.style.maxHeight = gridState.maxGridHeight
         ? `${gridState.maxGridHeight}px`
         : "";
 
       gridRenderAbort = new AbortController();
-      const placeholderCount = Math.max(0, itemsPerPage - visibleResults.length);
+      const placeholderCount = Math.max(
+        0,
+        itemsPerPage - visibleResults.length,
+      );
 
       const preferZhTitle = /[\u4e00-\u9fff]/.test(cachedSearchQuery || query);
       const frag = document.createDocumentFragment();
@@ -694,12 +746,13 @@ export function mount(container: HTMLElement): ViewCleanup {
             showMediaType: true,
             preferZhTitle,
             signal: gridRenderAbort!.signal,
-          })
+          }),
         );
       });
       appendGridPlaceholders(frag, placeholderCount);
       grid.appendChild(frag);
       stage.replaceChildren(grid);
+      tryRestoreBrowseFocus(grid);
       return;
     }
 
@@ -709,13 +762,19 @@ export function mount(container: HTMLElement): ViewCleanup {
 
     if (hasError && trimmed.length > 0) {
       emptyWrap.innerHTML = `<p class="empty-state-title">${escapeHtml(
-        t("search.errorTitle")
+        t("search.errorTitle"),
       )}</p><p class="empty-state-desc">${escapeHtml(t("search.errorDesc"))}</p>`;
-    } else if (trimmed.length > 0 && (trimmed.length >= 2 || /[\u4e00-\u9fff]/.test(trimmed))) {
+    } else if (
+      trimmed.length > 0 &&
+      (trimmed.length >= 2 || /[\u4e00-\u9fff]/.test(trimmed))
+    ) {
       emptyWrap.innerHTML = `<p class="empty-state-title">${escapeHtml(
-        t("search.noResultsTitle", { query: trimmed })
+        t("search.noResultsTitle", { query: trimmed }),
       )}</p><p class="empty-state-desc">${escapeHtml(t("search.noResultsDesc"))}</p>`;
     } else {
+      const emptyStack = document.createElement("div");
+      emptyStack.className = "search-empty-stack";
+
       const pulseWrap = document.createElement("div");
       pulseWrap.className = "search-pulse-card";
 
@@ -726,7 +785,7 @@ export function mount(container: HTMLElement): ViewCleanup {
         const eyebrow = document.createElement("div");
         eyebrow.className = "search-pulse-eyebrow";
         eyebrow.innerHTML = `<span class="search-pulse-dot" aria-hidden="true"></span><span>${escapeHtml(
-          t("search.statsUpdated")
+          t("search.statsUpdated"),
         )}</span>`;
 
         const tag = document.createElement("span");
@@ -742,13 +801,13 @@ export function mount(container: HTMLElement): ViewCleanup {
         const viewsStat = document.createElement("div");
         viewsStat.className = "search-pulse-stat";
         viewsStat.innerHTML = `<span class="search-pulse-num tabular-nums">${escapeHtml(
-          viewsParts.num
+          viewsParts.num,
         )}${
           viewsParts.unit
             ? `<span class="search-pulse-unit">${escapeHtml(viewsParts.unit)}</span>`
             : ""
         }</span><span class="search-pulse-label">${escapeHtml(
-          t("search.statsViews")
+          t("search.statsViews"),
         )}</span>`;
 
         const statDivider = document.createElement("div");
@@ -759,13 +818,13 @@ export function mount(container: HTMLElement): ViewCleanup {
         const visitorsStat = document.createElement("div");
         visitorsStat.className = "search-pulse-stat";
         visitorsStat.innerHTML = `<span class="search-pulse-num tabular-nums">${escapeHtml(
-          visitorsParts.num
+          visitorsParts.num,
         )}${
           visitorsParts.unit
             ? `<span class="search-pulse-unit">${escapeHtml(visitorsParts.unit)}</span>`
             : ""
         }</span><span class="search-pulse-label">${escapeHtml(
-          t("search.statsVisitors")
+          t("search.statsVisitors"),
         )}</span>`;
 
         metricsRow.append(viewsStat, statDivider, visitorsStat);
@@ -815,8 +874,77 @@ export function mount(container: HTMLElement): ViewCleanup {
         });
       });
 
-      pulseWrap.appendChild(contactBtn);
-      emptyWrap.appendChild(pulseWrap);
+      const guideLink = document.createElement("a");
+      guideLink.className = "search-contact-btn search-guide-link";
+      guideLink.href = BOOKMARK_PAGE_URL;
+      guideLink.target = "_blank";
+      guideLink.rel = "noopener noreferrer";
+      guideLink.tabIndex = 0;
+      guideLink.setAttribute("aria-label", t("search.bookmarkAria"));
+      guideLink.title = t("search.bookmarkAria");
+
+      const guideMain = document.createElement("span");
+      guideMain.className = "search-contact-main";
+      guideMain.innerHTML = icons.compass("search-contact-icon", 16);
+
+      const guideText = document.createElement("span");
+      guideText.className = "search-contact-text";
+      guideText.textContent = BOOKMARK_PAGE_HOST;
+      guideMain.appendChild(guideText);
+
+      const guideBadge = document.createElement("span");
+      guideBadge.className = "search-guide-badge-inner";
+      guideBadge.innerHTML = `<span>${escapeHtml(
+        t("search.bookmarkBadge"),
+      )}</span>${icons.externalLink("search-guide-ext-icon", 12)}`;
+
+      guideLink.append(guideMain, guideBadge);
+
+      const tvAppLink = document.createElement("a");
+      tvAppLink.className = "search-contact-btn search-guide-link";
+      tvAppLink.href = "/downloads/101movies-tv.apk";
+      tvAppLink.setAttribute("download", "101movies-tv.apk");
+      tvAppLink.tabIndex = 0;
+      tvAppLink.setAttribute("aria-label", t("search.tvAppAria"));
+      tvAppLink.title = t("search.tvAppAria");
+
+      const tvAppMain = document.createElement("span");
+      tvAppMain.className = "search-contact-main";
+      tvAppMain.innerHTML = icons.tv("search-contact-icon", 16);
+
+      const tvAppText = document.createElement("span");
+      tvAppText.className = "search-contact-text";
+      tvAppText.textContent = t("search.tvAppLabel");
+      tvAppMain.appendChild(tvAppText);
+
+      const tvAppBadge = document.createElement("span");
+      tvAppBadge.className = "search-guide-badge-inner";
+      tvAppBadge.innerHTML = `<span>${escapeHtml(
+        t("search.tvAppBadge"),
+      )}</span>${icons.download("search-guide-ext-icon", 13)}`;
+
+      tvAppLink.append(tvAppMain, tvAppBadge);
+
+      pulseWrap.append(contactBtn, guideLink, tvAppLink);
+      emptyStack.appendChild(pulseWrap);
+
+      if (AUTHOR_NOTE) {
+        const noteCard = document.createElement("div");
+        noteCard.className = "search-note-card";
+
+        const noteRow = document.createElement("div");
+        noteRow.className = "search-author-note";
+        noteRow.innerHTML = icons.messageSquare("search-note-icon", 16);
+
+        const noteText = document.createElement("span");
+        noteText.className = "search-note-text";
+        noteText.textContent = AUTHOR_NOTE;
+        noteRow.appendChild(noteText);
+
+        noteCard.appendChild(noteRow);
+        emptyStack.appendChild(noteCard);
+      }
+      emptyWrap.appendChild(emptyStack);
     }
     stage.replaceChildren(emptyWrap);
   }
@@ -825,7 +953,7 @@ export function mount(container: HTMLElement): ViewCleanup {
 
   if (!pulseFetchStarted && typeof window !== "undefined") {
     pulseFetchStarted = true;
-    fetch("/pulse.json", { cache: "default" })
+    fetch(appendApiToken("/api/stats"), { cache: "default" })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { views?: unknown; visitors?: unknown } | null) => {
         const views = Number(data?.views || 0);
@@ -844,9 +972,13 @@ export function mount(container: HTMLElement): ViewCleanup {
           ) {
             renderStage();
           }
+        } else {
+          pulseFetchStarted = false;
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        pulseFetchStarted = false;
+      });
   }
 
   if (
@@ -860,7 +992,11 @@ export function mount(container: HTMLElement): ViewCleanup {
   }
 
   // Auto-focus empty search input on mount without scrolling container
-  if (query.trim().length === 0 && results.length === 0) {
+  if (
+    query.trim().length === 0 &&
+    results.length === 0 &&
+    !hasPendingBrowseFocus()
+  ) {
     focusInputWithoutScroll();
   }
 

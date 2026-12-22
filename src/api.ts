@@ -24,13 +24,19 @@ declare const __VOD_API_VERSION__: string | undefined;
 const VOD_API_VERSION =
   typeof __VOD_API_VERSION__ === "string" && __VOD_API_VERSION__
     ? __VOD_API_VERSION__
-    : "15";
+    : "17";
 
 declare const __TMDB_DETAILS_VERSION__: string | undefined;
 const TMDB_DETAILS_VERSION =
   typeof __TMDB_DETAILS_VERSION__ === "string" && __TMDB_DETAILS_VERSION__
     ? __TMDB_DETAILS_VERSION__
     : "8";
+
+declare const __API_TOKEN__: string | undefined;
+const API_TOKEN =
+  typeof __API_TOKEN__ === "string" ? __API_TOKEN__.trim() : "";
+const API_TOKEN_RELOAD_KEY = "__app_api_token_reload_ts";
+const API_TOKEN_RELOAD_COOLDOWN_MS = 60_000;
 
 const API_LS_PREFIX = "api_cache_v7:";
 const API_SS_PREFIX = "api_search_v7:";
@@ -96,6 +102,48 @@ function isLocalhost(): boolean {
   if (typeof window === "undefined") return false;
   const host = window.location.hostname;
   return host === "localhost" || host === "127.0.0.1";
+}
+
+export function appendApiToken(url: string): string {
+  if (!API_TOKEN || !url || isLocalhost()) return url;
+  if (/[?&]tk=/.test(url)) return url;
+  const hashIdx = url.indexOf("#");
+  const base = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+  const hash = hashIdx >= 0 ? url.slice(hashIdx) : "";
+  const sep = base.indexOf("?") >= 0 ? "&" : "?";
+  return `${base}${sep}tk=${encodeURIComponent(API_TOKEN)}${hash}`;
+}
+
+export function maybeReloadForStaleApiToken(
+  res: Response,
+  requestPath = ""
+): void {
+  if (typeof window === "undefined" || isLocalhost() || res.status !== 403) {
+    return;
+  }
+  if (requestPath.indexOf("/api/vod/proxy") !== -1) {
+    return;
+  }
+  if (res.headers.get("cf-mitigated")) {
+    return;
+  }
+  const tokenHeader = res.headers.get("X-Api-Token-Invalid");
+  const ct = (res.headers.get("content-type") || "").toLowerCase();
+  const isStaleToken =
+    tokenHeader === "1" || (Boolean(API_TOKEN) && ct.indexOf("text/html") !== -1);
+  if (!isStaleToken) {
+    return;
+  }
+  try {
+    const last = Number(
+      window.sessionStorage?.getItem(API_TOKEN_RELOAD_KEY) || 0
+    );
+    if (last && Date.now() - last < API_TOKEN_RELOAD_COOLDOWN_MS) {
+      return;
+    }
+    window.sessionStorage?.setItem(API_TOKEN_RELOAD_KEY, String(Date.now()));
+    window.location.reload();
+  } catch {}
 }
 
 export function getBackupApiOrigin(): string {
@@ -181,73 +229,68 @@ export function deactivateBackupApi(): void {
   }
 }
 
+export function hasFreshVodProxyAuth(
+  data: VodResolveResponse | undefined,
+  minRemainingSec = 3600
+): boolean {
+  if (!data?.sources?.length) return false;
+  let sampleAuth = "";
+  for (let i = 0; i < data.sources.length && !sampleAuth; i++) {
+    const src = data.sources[i];
+    if (src.episodes) {
+      for (let j = 0; j < src.episodes.length; j++) {
+        if (src.episodes[j]?.proxyAuth) {
+          sampleAuth = src.episodes[j].proxyAuth!;
+          break;
+        }
+      }
+    }
+    if (!sampleAuth && src.seasons) {
+      for (let s = 0; s < src.seasons.length && !sampleAuth; s++) {
+        const eps = src.seasons[s]?.episodes || [];
+        for (let j = 0; j < eps.length; j++) {
+          if (eps[j]?.proxyAuth) {
+            sampleAuth = eps[j].proxyAuth!;
+            break;
+          }
+        }
+      }
+    }
+  }
+  if (!sampleAuth) return true;
+  const match = sampleAuth.match(/\bexp=(\d+)/);
+  if (!match) return false;
+  const exp = Number(match[1]);
+  const nowSec = Math.floor(Date.now() / 1000);
+  return Number.isFinite(exp) && exp - nowSec >= minRemainingSec;
+}
+
 export function getBackupVodProxyUrl(
   targetUrl: string,
-  _mode: "full" | "manifest" = "manifest"
+  _mode: "full" | "manifest" = "manifest",
+  proxyAuth?: string
 ): string | null {
   if (isLocalhost()) return null;
   const backupOrigin = getBackupApiOrigin();
   if (!backupOrigin) return null;
+  const authSuffix = proxyAuth ? `&${proxyAuth}` : "";
   return `${backupOrigin}/api/vod/proxy?mode=manifest&url=${encodeURIComponent(
     targetUrl
-  )}`;
+  )}${authSuffix}`;
 }
 
 export function buildVodProxyUrl(
   targetUrl: string,
-  _mode: "full" | "manifest" = "manifest"
+  _mode: "full" | "manifest" = "manifest",
+  proxyAuth?: string
 ): string {
   if (isBackupApiActive()) {
-    const backupProxyUrl = getBackupVodProxyUrl(targetUrl, "manifest");
+    const backupProxyUrl = getBackupVodProxyUrl(targetUrl, "manifest", proxyAuth);
     if (backupProxyUrl) return backupProxyUrl;
   }
   const encoded = encodeURIComponent(targetUrl);
-  return `/api/vod/proxy?mode=manifest&url=${encoded}`;
-}
-
-export async function signVodProxyUrl(
-  proxyUrl: string,
-  signal?: AbortSignal
-): Promise<string> {
-  if (
-    !proxyUrl ||
-    !proxyUrl.includes("/api/vod/proxy") ||
-    /[?&]sig=/.test(proxyUrl)
-  ) {
-    return proxyUrl;
-  }
-
-  const signEndpoint =
-    proxyUrl + (proxyUrl.includes("?") ? "&" : "?") + "sign=1";
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-
-  try {
-    const fetchPromise = fetch(signEndpoint, signal ? { signal } : undefined);
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      timeoutId = setTimeout(() => {
-        reject(new Error("Sign timeout"));
-      }, 4000);
-    });
-    const res = await Promise.race([fetchPromise, timeoutPromise]);
-    if (!res.ok) return proxyUrl;
-    const data = (await res.json()) as { url?: unknown };
-    if (
-      typeof data?.url !== "string" ||
-      !data.url.startsWith("/api/vod/proxy")
-    ) {
-      return proxyUrl;
-    }
-    if (/^https?:\/\//i.test(proxyUrl)) {
-      return `${new URL(proxyUrl).origin}${data.url}`;
-    }
-    return data.url;
-  } catch {
-    return proxyUrl;
-  } finally {
-    if (timeoutId !== undefined) {
-      clearTimeout(timeoutId);
-    }
-  }
+  const authSuffix = proxyAuth ? `&${proxyAuth}` : "";
+  return `/api/vod/proxy?mode=manifest&url=${encoded}${authSuffix}`;
 }
 
 function getStorage(kind: "local" | "session"): Storage | null {
@@ -413,6 +456,47 @@ function resetTransientPrimaryFailures(): void {
   consecutiveTransientPrimaryFailures = 0;
 }
 
+// Race fetch() against an abort listener so legacy Chromium (e.g. Chrome 56 / Tizen 4.0)
+// whose native fetch ignores polyfilled AbortSignal still rejects on timeout/cancel.
+export function fetchWithAbortRace(
+  url: string,
+  init: RequestInit | undefined,
+  signal: AbortSignal
+): Promise<Response> {
+  if (signal.aborted) {
+    return Promise.reject(new DOMException("Aborted", "AbortError"));
+  }
+  const fetchPromise = fetch(url, {
+    ...(init || {}),
+    signal,
+  });
+  return new Promise<Response>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      // Suppress unhandled rejection if native fetch later rejects after abort won the race
+      fetchPromise.catch(() => {});
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    fetchPromise.then(
+      (res) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        resolve(res);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      }
+    );
+  });
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit | undefined,
@@ -439,10 +523,7 @@ async function fetchWithTimeout(
   }, timeoutMs);
 
   try {
-    return await fetch(url, {
-      ...(init || {}),
-      signal: controller.signal,
-    });
+    return await fetchWithAbortRace(url, init, controller.signal);
   } catch (err: any) {
     if (abortedByCaller || externalSignal?.aborted) {
       throw err?.name === "AbortError"
@@ -464,11 +545,17 @@ async function fetchJsonFromOrigin<T>(
   signal?: AbortSignal,
   timeoutMs = BACKUP_FETCH_TIMEOUT_MS
 ): Promise<T> {
-  const res = await fetchWithTimeout(fullUrl, undefined, timeoutMs, signal);
+  const res = await fetchWithTimeout(
+    appendApiToken(fullUrl),
+    undefined,
+    timeoutMs,
+    signal
+  );
   if (isQuotaOrFailOpenResponse(res)) {
     throw new Error(`Backup API unavailable (HTTP ${res.status})`);
   }
   if (!res.ok) {
+    maybeReloadForStaleApiToken(res, fullUrl);
     throw new Error(`HTTP ${res.status}`);
   }
   return (await res.json()) as T;
@@ -541,7 +628,10 @@ async function fetchPrimaryWithTimeout(
 
   try {
     const earlyRes = await consumeEarlyFetch(path, controller.signal);
-    return earlyRes || (await fetch(path, { signal: controller.signal }));
+    return (
+      earlyRes ||
+      (await fetchWithAbortRace(appendApiToken(path), undefined, controller.signal))
+    );
   } catch (err: any) {
     if (abortedByCaller || externalSignal?.aborted) {
       throw err?.name === "AbortError"
@@ -634,7 +724,7 @@ async function fetchJsonWithLocalFallback<T>(
       res = await fetchPrimaryWithTimeout(path, signal, effectivePrimaryTimeout);
     } else {
       const earlyRes = !isLocalhost() ? await consumeEarlyFetch(path, signal) : null;
-      res = earlyRes || (await fetch(path, { signal }));
+      res = earlyRes || (await fetch(appendApiToken(path), { signal }));
     }
   } catch (err: any) {
     const isTimeoutErr =
@@ -692,6 +782,7 @@ async function fetchJsonWithLocalFallback<T>(
   }
 
   if (!res.ok) {
+    maybeReloadForStaleApiToken(res, path);
     if (isLocalhost() && canUseRemoteFallback && res.status === 500) {
       // Allow local fallback only when local dev server lacks TMDB key, without poisoning valid transient errors
       let errData: any = null;
@@ -891,6 +982,7 @@ export function prewarmStreamManifests(
   if (!firstM3u8Source) return;
 
   const rawUrl = firstM3u8Source.episodes[0].url;
+  const proxyAuth = firstM3u8Source.episodes[0].proxyAuth;
   const cachedQuality = manifestResolutionCache.get(rawUrl);
   if (cachedQuality) {
     onQuality?.(firstM3u8Source.sourceId, cachedQuality);
@@ -904,7 +996,7 @@ export function prewarmStreamManifests(
     window.location.protocol === "https:" &&
     rawUrl.startsWith("http://");
   const fetchUrl = isHttpOnHttps
-    ? buildVodProxyUrl(rawUrl, "manifest")
+    ? buildVodProxyUrl(rawUrl, "manifest", proxyAuth)
     : rawUrl;
 
   const timeoutSignal =
@@ -953,8 +1045,8 @@ function buildTrendingPath(type: "movie" | "tv", genre?: string): string {
   const resolved = resolveEffectiveGenre(type, genre);
   const query =
     resolved && resolved !== "all"
-      ? `?genre=${encodeURIComponent(resolved)}&v=7`
-      : "?v=7";
+      ? `?genre=${encodeURIComponent(resolved)}&v=8`
+      : "?v=8";
   return `/api/tmdb/trending/${type}${query}`;
 }
 
@@ -968,7 +1060,7 @@ function buildRankingsPath(
     resolved && resolved !== "all"
       ? `&genre=${encodeURIComponent(resolved)}`
       : "";
-  return `/api/tmdb/discover/${type}?year=${year}${genreQuery}&v=7`;
+  return `/api/tmdb/discover/${type}?year=${year}${genreQuery}&v=8`;
 }
 
 function normalizeSearchQuery(query: string): {
@@ -1096,11 +1188,19 @@ export const api = {
   ): VodResolveResponse | undefined {
     const key = buildVodResolveKey(type, id, customKeyword, disabledIds);
     const ram = vodResolveCache.get(key);
-    if (ram) return ram;
+    if (ram) {
+      if (hasFreshVodProxyAuth(ram)) return ram;
+      vodResolveCache.delete(key);
+    }
     if (!customKeyword?.trim() && disabledIds.length === 0) {
       const apiPath = `/api/vod/resolve?type=${encodeURIComponent(type)}&id=${encodeURIComponent(id)}&v=${VOD_API_VERSION}`;
       const disk = readPersistentCache<VodResolveResponse>("local", apiPath);
-      if (disk && Array.isArray(disk.sources) && disk.sources.length > 0) {
+      if (
+        disk &&
+        Array.isArray(disk.sources) &&
+        disk.sources.length > 0 &&
+        hasFreshVodProxyAuth(disk)
+      ) {
         setBoundedCache(vodResolveCache, key, disk, 80);
         return disk;
       }
@@ -1277,22 +1377,21 @@ export const api = {
       );
     }
 
-    const queryParts = [
+    const baseQueryParts = [
       `type=${encodeURIComponent(type)}`,
       `id=${encodeURIComponent(id)}`,
       `v=${VOD_API_VERSION}`,
     ];
     if (customKeyword && customKeyword.trim()) {
-      queryParts.push(`wd=${encodeURIComponent(customKeyword.trim())}`);
+      baseQueryParts.push(`wd=${encodeURIComponent(customKeyword.trim())}`);
     }
     if (disabledIds.length > 0) {
-      queryParts.push(`disabled=${encodeURIComponent(disabledIds.join(","))}`);
+      baseQueryParts.push(`disabled=${encodeURIComponent(disabledIds.join(","))}`);
     }
-    if (bypassCache) {
-      queryParts.push(`_r=${Date.now()}`);
-    }
-
-    const apiPath = `/api/vod/resolve?${queryParts.join("&")}`;
+    const persistPath = `/api/vod/resolve?${baseQueryParts.join("&")}`;
+    const apiPath = bypassCache
+      ? `${persistPath}&_r=${Date.now()}`
+      : persistPath;
     const controller = new AbortController();
     const hasCustomKeyword = Boolean(customKeyword && customKeyword.trim());
     const canPersistVod = !hasCustomKeyword && disabledIds.length === 0;
@@ -1308,7 +1407,7 @@ export const api = {
           if (canPersistVod) {
             writePersistentCache(
               "local",
-              apiPath,
+              persistPath,
               data,
               data.isOngoing ? ONGOING_VOD_RESOLVE_TTL_MS : VOD_RESOLVE_TTL_MS
             );
@@ -1340,7 +1439,10 @@ export const api = {
   ): Promise<VodResolveResponse> {
     const key = `tv:${id}:season:${seasonNumber}`;
     const ram = vodResolveCache.get(key);
-    if (ram) return ram;
+    if (ram) {
+      if (hasFreshVodProxyAuth(ram)) return ram;
+      vodResolveCache.delete(key);
+    }
 
     const apiPath = `/api/vod/resolve?type=tv&id=${encodeURIComponent(
       id
@@ -1377,6 +1479,7 @@ export const api = {
 
   async getDanmu(
     params: {
+      id?: number | string;
       type: "movie" | "tv";
       title: string;
       enTitle?: string;
@@ -1390,6 +1493,9 @@ export const api = {
       `type=${encodeURIComponent(params.type)}`,
       `title=${encodeURIComponent(params.title)}`,
     ];
+    if (params.id !== undefined && String(params.id).trim() !== "") {
+      queryParts.push(`id=${encodeURIComponent(String(params.id).trim())}`);
+    }
     if (params.enTitle) {
       queryParts.push(`enTitle=${encodeURIComponent(params.enTitle)}`);
     }
@@ -1404,7 +1510,7 @@ export const api = {
         queryParts.push(`episode=${encodeURIComponent(String(params.episode))}`);
       }
     }
-    queryParts.push("v=2");
+    queryParts.push("v=5");
     const apiPath = `/api/danmu?${queryParts.join("&")}`;
 
     const cached = danmuCache.get(apiPath);

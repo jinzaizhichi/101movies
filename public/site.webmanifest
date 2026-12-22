@@ -1,7 +1,7 @@
 {
-  "name": "101Movies - Stream Movies & TV Shows",
+  "name": "101Movies",
   "short_name": "101Movies",
-  "description": "A sleek, dark-mode movie & TV streaming web app optimized for Smart TVs and modern browsers.",
+  "description": "A minimalist dark-mode movie web app and media player interface built for desktop, mobile, and Smart TV browsers.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#000000",

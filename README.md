@@ -2,34 +2,108 @@ English | [简体中文](README.zh.md)
 
 # 101Movies
 
-Lightweight movie and TV browser with an HLS player built in Vanilla TypeScript and CSS, no UI frameworks. Works on phones, desktops, and older Smart TV browsers.
+Minimalist movie, TV, and anime site built with vanilla TypeScript and CSS. Zero UI frameworks.
 
 ![101Movies Preview](docs/preview.png)
 
-## What it does
+## Player Features
 
-* Browse trending titles, yearly rankings, and search via TMDB
-* Play HLS streams with keyboard and TV remote navigation (Samsung Tizen 4.0 / Chromium 56 compatible)
-* Strips spliced video ads directly out of HLS streams (the filter is kept private so upstream sources do not patch around it, and it works on our demo website)
-* Sync watch history and saved lists across devices with a temporary 4 digit code, no account needed
-* Optional fullscreen AI upscaling on desktop (WebGPU / WebGL2)
-* No popups, no analytics, no tracking
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/ui-player-controls.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/ui-player-controls-light.svg" />
+  <img alt="101Movies Player Controls" src="docs/ui-player-controls.svg" />
+</picture>
 
-![101Movies Social Preview](public/og-image.png)
+* **Seek Preview**: Hover or scrub the progress bar to preview frames on desktop
+* **5.1 / 7.1 Surround**: Multichannel surround sound upmixing on desktop
+* **AI Enhance**: Real time 2× upscaling, debanding, and auto HDR on desktop
+* **Danmaku**
+
+## Seasons, Sources & Sync
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/ui-episodes.svg" width="100%" alt="Multi Season Integration and Source Switching" />
+      <p><strong>Multi Season &amp; Sources</strong></p>
+      <ul>
+        <li>Merges multi season shows into one page</li>
+        <li>Next Episode, Auto Next, and resume</li>
+        <li>Auto switches sources on failure, plus manual search</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/ui-sync.svg" width="100%" alt="No Account 4 Digit Device Sync" />
+      <p><strong>Cross Device Sync (No Account)</strong></p>
+      <ul>
+        <li>Pair phone, PC, and TV with a 4 digit code</li>
+        <li>Syncs watch history, progress, and saved list</li>
+        <li>Merges lists automatically on first pair</li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+## Watch Party
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="docs/ui-watch-party-room.svg" width="100%" alt="Watch Party Room Popover and Bottom Bar Button" />
+      <p><strong>Rooms &amp; Sync</strong></p>
+      <ul>
+        <li>Open from the button beside Trending on desktop</li>
+        <li>Share a 6 digit code or invite link with friends</li>
+        <li>Syncs play, pause, seek, and episode switches</li>
+      </ul>
+    </td>
+    <td width="50%" valign="top">
+      <img src="docs/ui-watch-party-player.svg" width="100%" alt="Watch Party Live Player Reactions" />
+      <p><strong>Live Reactions &amp; Handoff</strong></p>
+      <ul>
+        <li>Send live reactions right from the player bar</li>
+        <li>Auto host handoff if the host leaves</li>
+        <li>No accounts or screen sharing needed</li>
+      </ul>
+    </td>
+  </tr>
+</table>
+
+## Android TV App
+
+<p>
+  <img src="docs/ui-android-tv.png" width="100%" alt="101Movies Android TV App" />
+</p>
+
+* **Lightweight**: Tiny 34 KB app for Android TV, Google TV, and TV boxes
+* **Remote Ready**: Full TV remote navigation
+* **Auto Updated**: Web updates appear automatically
+* **Download**: Grab [101movies-tv.apk](https://github.com/dexterchock/101movies/releases/latest/download/101movies-tv.apk) from [Releases](https://github.com/dexterchock/101movies/releases/latest) or build from [android-tv/](android-tv/)
+
+## Highlights
+
+* **Ad Filtering**: Automatically skips spliced video ads
+* **Clean & Private**: No popups, no accounts, no tracking
+* **Minimal UI**: TMDB trending, rankings, search, and EN / 简体中文 switcher
+* **Every Screen**: Phones, tablets, desktops, Android TV ([APK](https://github.com/dexterchock/101movies/releases/latest)), and old Smart TVs
 
 ## Run locally
 
-Requires Node.js 20+ and a free [TMDB API key](https://www.themoviedb.org/settings/api).
+Requires Node.js 22+ and a free [TMDB API key](https://www.themoviedb.org/settings/api).
 
 ```bash
 npm install
 ```
 
-Add a `.env` file with your own TMDB key and VOD source JSON:
+Add `.env`:
 
 ```env
 TMDB_API_KEY=your_tmdb_api_key
 VOD_SITES_JSON='[{"id":"example","name":"Server 1","api":"https://example.com/api.php/provide/vod","enabled":true,"tier":3}]'
+
+# Optional
+# VOD_PROXY_SECRET=your_random_secret
+# DANMU_API_URL=https://your-danmu.example.com/token
 ```
 
 ```bash
@@ -38,7 +112,11 @@ npm run dev
 
 ## Disclaimer
 
-This repository contains only the frontend interface and metadata or playback utilities. It does not host, store, or bundle any video files or third party streaming sources. You must provide your own API keys and endpoints to self host.
+This repository contains only the frontend UI, metadata helpers, and player utilities. It does not host or bundle any video files or third party streaming sources.
+
+## Contact
+
+For questions, feedback, or general inquiries, reach out at [email@101movies.cc](mailto:email@101movies.cc).
 
 ## License
 

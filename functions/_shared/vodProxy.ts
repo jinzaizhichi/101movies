@@ -1,7 +1,6 @@
 import { stripM3u8Ads } from "../../src/m3u8Filter.js";
 import {
   createVodProxySigner,
-  getVodProxyDirPrefix,
   type VodProxyMode,
 } from "./vodProxySign.js";
 
@@ -285,6 +284,26 @@ export function buildProxyCorsHeaders(reqOrigin: string): Record<string, string>
   };
 }
 
+export function mapUpstreamErrorStatus(upstreamStatus: number): number {
+  return upstreamStatus === 403 || upstreamStatus >= 500 ? 502 : upstreamStatus;
+}
+
+function buildUpstreamErrorResponse(
+  upstreamStatus: number,
+  corsHeaders: Record<string, string>
+): Response {
+  const mappedStatus = mapUpstreamErrorStatus(upstreamStatus);
+  return new Response(`Upstream HTTP ${upstreamStatus}`, {
+    status: mappedStatus,
+    headers: {
+      ...corsHeaders,
+      ...(upstreamStatus === 403 || upstreamStatus >= 500
+        ? { "X-Upstream-Status": String(upstreamStatus) }
+        : {}),
+    },
+  });
+}
+
 function getNormalizedMime(contentType: string): string {
   return (contentType || "").split(";")[0].trim().toLowerCase();
 }
@@ -368,6 +387,7 @@ function rewriteM3u8Lines(
       if (
         firstCh !== 47 && // '/'
         firstCh !== 46 && // '.'
+        firstCh !== 63 && // '?'
         rawUri.indexOf("://") === -1 &&
         rawUri.indexOf("..") === -1 &&
         rawUri.indexOf("\\") === -1 &&
@@ -490,7 +510,7 @@ export async function rewriteAndSignM3u8Playlist(
 
   const uniqueTargets = new Map<
     string,
-    { prefix: string; mode: VodProxyMode }
+    { targetUrl: string; mode: VodProxyMode }
   >();
   if (options?.manifestOnly && options?.manifestOnlyEnforced) {
     // Single-pass optimization for manifestOnlyEnforced: common HTTPS media playlists have zero proxy targets
@@ -508,15 +528,15 @@ export async function rewriteAndSignM3u8Playlist(
     manifestOnlyEnforced: options?.manifestOnlyEnforced,
     reqOrigin: options?.reqOrigin,
     onProxyTarget: (abs, mode) => {
-      const prefix = getVodProxyDirPrefix(abs);
-      uniqueTargets.set(`${mode}\n${prefix}`, { prefix, mode });
+      const targetUrl = abs.toString();
+      uniqueTargets.set(`${mode}\n${targetUrl}`, { targetUrl, mode });
       return "";
     },
   });
 
-  const sigMap = new Map<string, string>();
+  const authMap = new Map<string, string>();
   for (const [key, item] of uniqueTargets) {
-    sigMap.set(key, await signer.signPrefixToken(item.prefix, item.mode));
+    authMap.set(key, await signer.signExactAuthQuery(item.targetUrl, item.mode));
   }
 
   return rewriteM3u8Lines(cleaned, baseUrl, {
@@ -524,8 +544,8 @@ export async function rewriteAndSignM3u8Playlist(
     manifestOnlyEnforced: options?.manifestOnlyEnforced,
     reqOrigin: options?.reqOrigin,
     onProxyTarget: (abs, mode, isPlaylist) => {
-      const prefix = getVodProxyDirPrefix(abs);
-      const sig = sigMap.get(`${mode}\n${prefix}`) || "";
+      const targetUrl = abs.toString();
+      const auth = authMap.get(`${mode}\n${targetUrl}`) || "";
       const modeParam =
         mode === "full"
           ? "mode=full&"
@@ -533,8 +553,8 @@ export async function rewriteAndSignM3u8Playlist(
           ? "mode=manifest&"
           : "";
       return `/api/vod/proxy?${modeParam}url=${encodeURIComponent(
-        abs.toString()
-      )}&exp=${signer.exp}&p=${encodeURIComponent(prefix)}&sig=${sig}`;
+        targetUrl
+      )}&${auth}`;
     },
   });
 }
@@ -671,21 +691,14 @@ export async function handleVodProxyRequest(
     let { response: upstream, finalUrl } = await fetchWithSafeRedirects(
       validation.url,
       upstreamHeaders,
-      opts.timeoutMs ?? 15000
+      opts.timeoutMs ?? 10000
     );
 
     if (!upstream.ok) {
       try {
         await upstream.body?.cancel();
       } catch {}
-      const mappedStatus = upstream.status === 403 ? 502 : upstream.status;
-      return new Response(`Upstream HTTP ${upstream.status}`, {
-        status: mappedStatus,
-        headers: {
-          ...corsHeaders,
-          ...(upstream.status === 403 ? { "X-Upstream-Status": "403" } : {}),
-        },
-      });
+      return buildUpstreamErrorResponse(upstream.status, corsHeaders);
     }
 
     let contentType = upstream.headers.get("content-type") || "";
@@ -715,20 +728,13 @@ export async function handleVodProxyRequest(
       ({ response: upstream, finalUrl } = await fetchWithSafeRedirects(
         validation.url,
         upstreamHeaders,
-        opts.timeoutMs ?? 15000
+        opts.timeoutMs ?? 10000
       ));
       if (!upstream.ok) {
         try {
           await upstream.body?.cancel();
         } catch {}
-        const mappedStatus = upstream.status === 403 ? 502 : upstream.status;
-        return new Response(`Upstream HTTP ${upstream.status}`, {
-          status: mappedStatus,
-          headers: {
-            ...corsHeaders,
-            ...(upstream.status === 403 ? { "X-Upstream-Status": "403" } : {}),
-          },
-        });
+        return buildUpstreamErrorResponse(upstream.status, corsHeaders);
       }
       contentType = upstream.headers.get("content-type") || "";
       mime = getNormalizedMime(contentType);
@@ -779,20 +785,13 @@ export async function handleVodProxyRequest(
         ({ response: upstream, finalUrl } = await fetchWithSafeRedirects(
           validation.url,
           upstreamHeaders,
-          opts.timeoutMs ?? 15000
+          opts.timeoutMs ?? 10000
         ));
         if (!upstream.ok) {
           try {
             await upstream.body?.cancel();
           } catch {}
-          const mappedStatus = upstream.status === 403 ? 502 : upstream.status;
-          return new Response(`Upstream HTTP ${upstream.status}`, {
-            status: mappedStatus,
-            headers: {
-              ...corsHeaders,
-              ...(upstream.status === 403 ? { "X-Upstream-Status": "403" } : {}),
-            },
-          });
+          return buildUpstreamErrorResponse(upstream.status, corsHeaders);
         }
         contentType = upstream.headers.get("content-type") || "";
         mime = getNormalizedMime(contentType);

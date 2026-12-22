@@ -39,7 +39,11 @@ export const onRequest: PagesFunction<AssetsEnv> = async (context) => {
 
   // Cloudflare Pages falls back to 200 index.html (text/html) when a requested hashed
   // asset is missing on a rolling deployment; never allow HTML or mismatched MIME to be cached on /assets/*.
-  if (res.status === 404 || ct.includes("text/html") || hasMimeMismatch) {
+  // On 304 Not Modified, Content-Type is optional per RFC 9110, so skip MIME mismatch checks.
+  if (
+    res.status === 404 ||
+    (res.status !== 304 && (ct.includes("text/html") || hasMimeMismatch))
+  ) {
     try {
       await res.body?.cancel();
     } catch {}

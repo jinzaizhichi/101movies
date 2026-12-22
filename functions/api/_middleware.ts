@@ -1,8 +1,10 @@
 import {
   applyApiCorsHeaders,
   buildForbiddenResponse,
+  evaluateApiTokenGuard,
   evaluateSameOriginGuard,
   isAllowedOrigin,
+  isBackupOrPreviewHost,
   isLocalDevHost,
   isOgApiPath,
   isVodProxyApiPath,
@@ -10,21 +12,31 @@ import {
 import { configureVodSitesFromEnv } from "../_shared/tvboxService";
 import {
   canFallbackToVodProxySignature,
+  getVodProxySecretFingerprint,
   getVodProxySigningSecret,
-  verifyVodProxySignature,
+  verifyVodProxySignatureDetailed,
 } from "../_shared/vodProxySign";
 
-const EDGE_CACHE_VERSION = "v8";
+const EDGE_CACHE_VERSION = "v10";
 const REVALIDATION_LOCK_TTL_MS = 20_000;
 const inflightRevalidations = new Map<string, number>();
 
-function normalizeCacheKeyUrl(url: URL): string {
+function normalizeCacheKeyUrl(
+  url: URL,
+  resolveSecretFingerprint = ""
+): string {
   const normalized = new URL(
     `https://api-cache.101movies.internal${url.pathname}`
   );
   normalized.searchParams.set("__ecv", EDGE_CACHE_VERSION);
+  if (isBackupOrPreviewHost(url)) {
+    normalized.searchParams.set("__host", url.hostname.toLowerCase());
+  }
+  if (resolveSecretFingerprint && url.pathname.includes("/vod/resolve")) {
+    normalized.searchParams.set("__ps", resolveSecretFingerprint);
+  }
   const sortedParams = Array.from(url.searchParams.entries())
-    .filter(([k]) => k !== "_r")
+    .filter(([k]) => k !== "_r" && k !== "tk")
     .sort((a, b) =>
       a[0] === b[0]
         ? a[1] < b[1]
@@ -59,6 +71,24 @@ function parseCacheControlTtl(cc: string): {
     freshSec: Number.isFinite(freshSec) ? freshSec : 0,
     swrSec: Number.isFinite(swrSec) ? swrSec : 0,
   };
+}
+
+function clampClientCacheControlForHit(
+  clientCc: string,
+  cachedAtMs: number,
+  freshTtlSec: number
+): string {
+  const ageSec = Math.max(0, Math.floor((Date.now() - cachedAtMs) / 1000));
+  const remainingFresh = Math.max(0, freshTtlSec - ageSec);
+  if (remainingFresh < 60) {
+    return "public, max-age=0, s-maxage=0";
+  }
+  return clientCc
+    .replace(/\bs-maxage=\d+/gi, `s-maxage=${remainingFresh}`)
+    .replace(/\bmax-age=(\d+)/gi, (_, raw) => {
+      const cur = Number(raw);
+      return `max-age=${Number.isFinite(cur) ? Math.min(cur, remainingFresh) : remainingFresh}`;
+    });
 }
 
 function applyDefaultCacheControl(headers: Headers, pathname: string): void {
@@ -118,37 +148,46 @@ export const onRequest: PagesFunction = async (context) => {
   const isOg = isOgApiPath(url.pathname);
   const isVodProxy = isVodProxyApiPath(url.pathname);
 
+  const signingSecret = getVodProxySigningSecret(
+    context.env as Record<string, any>
+  );
+
   let allowedCorsOrigin = url.origin;
   if (!isOg) {
     const requireSignal = isVodProxy || !isLocalDevHost(url);
     const guard = evaluateSameOriginGuard(context.request, url, requireSignal);
     if (!guard.allowed) {
-      let signedVodAllowed = false;
-      if (
-        isVodProxy &&
-        context.request.method === "GET" &&
-        url.searchParams.get("sign") !== "1" &&
-        canFallbackToVodProxySignature(context.request, url, isAllowedOrigin)
-      ) {
-        const signingSecret = getVodProxySigningSecret(
-          context.env as Record<string, any>
-        );
-        signedVodAllowed = await verifyVodProxySignature(
+      let fallbackOriginAllowed = false;
+      if (isVodProxy && context.request.method === "GET") {
+        fallbackOriginAllowed = canFallbackToVodProxySignature(
+          context.request,
           url,
-          signingSecret,
-          true
+          isAllowedOrigin
         );
       }
-      if (!signedVodAllowed) {
+      if (!fallbackOriginAllowed) {
         return buildForbiddenResponse(
           url,
-          isVodProxy ? "guard-forbidden" : undefined
+          isVodProxy ? "origin-forbidden" : undefined
         );
       }
     } else {
       allowedCorsOrigin = guard.corsOrigin;
     }
-    if (isVodProxy) {
+
+    if (isVodProxy && context.request.method === "GET") {
+      if (signingSecret) {
+        const sigCheck = await verifyVodProxySignatureDetailed(
+          url,
+          signingSecret,
+          true
+        );
+        if (!sigCheck.ok) {
+          return buildForbiddenResponse(url, sigCheck.reason || "sig-invalid");
+        }
+      } else if (!guard.allowed) {
+        return buildForbiddenResponse(url, "origin-forbidden");
+      }
       ((context.data as Record<string, unknown>) ||= {}).vodProxyAuth = {
         allowedCorsOrigin,
         verified: true,
@@ -163,12 +202,23 @@ export const onRequest: PagesFunction = async (context) => {
       "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
       "Access-Control-Allow-Headers": "Content-Type, Authorization, Range",
       "Access-Control-Max-Age": "86400",
+      "X-Robots-Tag": "noindex, nofollow, noarchive",
     });
     applyApiCorsHeaders(optHeaders, isOg, allowedCorsOrigin);
     return new Response(null, {
       status: 204,
       headers: optHeaders,
     });
+  }
+
+  if (!isOg && !isVodProxy && !isLocalDevHost(url)) {
+    const tokenGuard = evaluateApiTokenGuard(
+      url,
+      context.env as Record<string, any>
+    );
+    if (tokenGuard.enforced && !tokenGuard.allowed) {
+      return buildForbiddenResponse(url, undefined, allowedCorsOrigin, true);
+    }
   }
 
   const isGet = context.request.method === "GET";
@@ -180,7 +230,13 @@ export const onRequest: PagesFunction = async (context) => {
 
   const bypassCacheRead = url.searchParams.has("_r");
   const cache = typeof caches !== "undefined" ? (caches as any).default : null;
-  const cacheUrl = isCacheableApiGet ? normalizeCacheKeyUrl(url) : "";
+  const resolveSecretFingerprint =
+    isCacheableApiGet && url.pathname.includes("/vod/resolve") && signingSecret
+      ? getVodProxySecretFingerprint(signingSecret)
+      : "";
+  const cacheUrl = isCacheableApiGet
+    ? normalizeCacheKeyUrl(url, resolveSecretFingerprint)
+    : "";
   const cacheKey = isCacheableApiGet
     ? new Request(cacheUrl, { method: "GET" })
     : null;
@@ -198,13 +254,21 @@ export const onRequest: PagesFunction = async (context) => {
           (Date.now() - cachedAt) / 1000 > freshTtl;
 
         const outHeaders = new Headers(cached.headers);
-        if (clientCc) {
-          outHeaders.set("Cache-Control", clientCc);
+        if (isStale) {
+          outHeaders.set("Cache-Control", "public, max-age=0, s-maxage=0");
+        } else if (clientCc) {
+          outHeaders.set(
+            "Cache-Control",
+            cachedAt > 0 && freshTtl > 0
+              ? clampClientCacheControlForHit(clientCc, cachedAt, freshTtl)
+              : clientCc
+          );
         }
         outHeaders.delete("X-Cached-At");
         outHeaders.delete("X-Fresh-Ttl");
         outHeaders.delete("X-Client-Cache-Control");
         outHeaders.set("X-Cache-Status", isStale ? "STALE" : "HIT");
+        outHeaders.set("X-Robots-Tag", "noindex, nofollow, noarchive");
         applyApiCorsHeaders(outHeaders, isOg, allowedCorsOrigin);
 
         const now = Date.now();
@@ -263,6 +327,7 @@ export const onRequest: PagesFunction = async (context) => {
   if (!isCacheableApiGet) {
     const response = await context.next();
     const headers = new Headers(response.headers);
+    headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
     applyApiCorsHeaders(headers, isOg, allowedCorsOrigin);
     return new Response(response.body, {
       status: response.status,
@@ -274,6 +339,7 @@ export const onRequest: PagesFunction = async (context) => {
   // Execute per-request without cross-request Promise sharing (workerd client aborts can strand shared Promises)
   const response = await context.next();
   const headers = new Headers(response.headers);
+  headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
   applyApiCorsHeaders(headers, isOg, allowedCorsOrigin);
 
   if (response.status === 200) {
@@ -300,6 +366,10 @@ export const onRequest: PagesFunction = async (context) => {
         cache.put(cacheKey, toStore).catch(() => {});
       }
     }
+  }
+
+  if (bypassCacheRead && response.status === 200) {
+    headers.set("Cache-Control", "no-store");
   }
 
   return new Response(body, {

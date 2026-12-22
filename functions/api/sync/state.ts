@@ -1,5 +1,6 @@
 import { isLocalDevHost } from "../../_shared/apiGuard";
 import {
+  extractSyncGroupId,
   getSyncErrorStatus,
   handleGetSyncState,
   handleUpdateSyncState,
@@ -10,7 +11,10 @@ import {
 export const onRequestGet: PagesFunction<SyncEnv> = async (context) => {
   try {
     const url = new URL(context.request.url);
-    const groupId = url.searchParams.get("groupId") || "";
+    const groupId = extractSyncGroupId(
+      context.request,
+      url.searchParams.get("groupId")
+    );
     const since = url.searchParams.get("since");
     const syncEnv: SyncEnv = {
       ...context.env,
@@ -46,11 +50,12 @@ export const onRequestPost: PagesFunction<SyncEnv> = async (context) => {
       );
     }
     const body = parsedBody.body;
+    const headerGroupId = extractSyncGroupId(context.request);
     const syncEnv: SyncEnv = {
       ...context.env,
       allowMemoryFallback: isLocalDevHost(url),
     };
-    const result = await handleUpdateSyncState(syncEnv, body);
+    const result = await handleUpdateSyncState(syncEnv, body, headerGroupId);
     return Response.json(result.body, {
       status: result.status,
       headers: { "Cache-Control": "no-store" },

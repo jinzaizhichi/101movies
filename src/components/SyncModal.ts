@@ -38,9 +38,12 @@ export function openSyncModal(onClose: () => void): SyncModalController {
   let pairError = "";
   let confirmingStop = false;
   let codeExpired = false;
+  let renewingCode = false;
   let autoRenewCount = 0;
+  let nextAutoRenewAt = 0;
   const MAX_AUTO_RENEWALS = 2;
   let codeFetchAc: AbortController | null = null;
+  const prevFocused = document.activeElement as HTMLElement | null;
 
   const backdrop = document.createElement("div");
   backdrop.className = "modal-backdrop";
@@ -194,6 +197,13 @@ export function openSyncModal(onClose: () => void): SyncModalController {
   const handleClose = () => {
     destroy();
     onClose();
+    if (prevFocused && prevFocused.isConnected) {
+      try {
+        prevFocused.focus({ preventScroll: true });
+      } catch {
+        prevFocused.focus();
+      }
+    }
   };
 
   backdrop.addEventListener("click", handleClose, { signal });
@@ -209,6 +219,7 @@ export function openSyncModal(onClose: () => void): SyncModalController {
         e.key === "XF86Back"
       ) {
         e.preventDefault();
+        e.stopImmediatePropagation();
         handleClose();
       }
     },
@@ -312,6 +323,7 @@ export function openSyncModal(onClose: () => void): SyncModalController {
 
     loadingCode = true;
     codeExpired = false;
+    renewingCode = false;
     codeError = "";
     updateCountdownAndCode();
 
@@ -419,6 +431,7 @@ export function openSyncModal(onClose: () => void): SyncModalController {
     "click",
     () => {
       autoRenewCount = 0;
+      nextAutoRenewAt = 0;
       void fetchFreshCode(true);
     },
     { signal }
@@ -471,9 +484,38 @@ export function openSyncModal(onClose: () => void): SyncModalController {
     if (signal.aborted || loadingCode || codeError || codeExpired || !expiresAt) {
       return;
     }
-    if (Date.now() >= expiresAt) {
+    const remainingMs = expiresAt - Date.now();
+    if (
+      remainingMs > 0 &&
+      remainingMs <= 45_000 &&
+      !renewingCode &&
+      !isSyncPaused() &&
+      Date.now() >= nextAutoRenewAt &&
+      autoRenewCount < MAX_AUTO_RENEWALS &&
+      document.visibilityState !== "hidden" &&
+      /^\d{4}$/.test(code)
+    ) {
+      renewingCode = true;
+      void requestSyncCode(signal, { renewCode: code })
+        .then((res) => {
+          renewingCode = false;
+          if (signal.aborted) return;
+          autoRenewCount++;
+          nextAutoRenewAt = 0;
+          code = res.code;
+          pendingGroupId = res.groupId;
+          expiresAt = res.expiresAt;
+          codeExpired = false;
+          updateCountdownAndCode();
+        })
+        .catch(() => {
+          renewingCode = false;
+          nextAutoRenewAt = Date.now() + 15_000;
+        });
+    }
+    if (remainingMs <= 0) {
       clearCachedActiveSyncCode();
-      if (autoRenewCount < MAX_AUTO_RENEWALS) {
+      if (!isSyncPaused() && Date.now() >= nextAutoRenewAt && autoRenewCount < MAX_AUTO_RENEWALS) {
         autoRenewCount++;
         void fetchFreshCode(true);
       } else {
@@ -535,6 +577,12 @@ export function openSyncModal(onClose: () => void): SyncModalController {
   } else {
     renderMode();
     void fetchFreshCode();
+  }
+
+  try {
+    closeBtn.focus({ preventScroll: true });
+  } catch {
+    closeBtn.focus();
   }
 
   return { destroy };

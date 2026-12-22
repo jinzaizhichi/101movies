@@ -1,5 +1,8 @@
-export const VOD_PROXY_SIGN_TTL_SEC = 6 * 3600;
+import type { VodResolveResponse } from "../../src/types";
+
+export const VOD_PROXY_SIGN_TTL_SEC = 72 * 3600;
 export const VOD_PROXY_MAX_FUTURE_SKEW_SEC = 300;
+export type VodProxyVerifyReason = "sig-missing" | "sig-expired" | "sig-invalid";
 const SIGN_DOMAIN_PREFIX = "101movies:vod-proxy:v1:";
 
 const textEncoder = new TextEncoder();
@@ -9,7 +12,7 @@ export type VodProxyMode = "full" | "manifest";
 export interface VodProxySigner {
   exp: number;
   signExactUrl: (targetUrl: string, mode: VodProxyMode) => Promise<string>;
-  signPrefixToken: (prefix: string, mode: VodProxyMode) => Promise<string>;
+  signExactAuthQuery: (targetUrl: string, mode: VodProxyMode) => Promise<string>;
 }
 
 export function getVodProxySigningSecret(env?: Record<string, any>): string {
@@ -28,10 +31,15 @@ export function getVodProxySigningSecret(env?: Record<string, any>): string {
   return typeof fromProcess === "string" ? fromProcess.trim() : "";
 }
 
-export function getVodProxyDirPrefix(u: URL): string {
-  const lastSlash = u.pathname.lastIndexOf("/");
-  const dir = lastSlash >= 0 ? u.pathname.slice(0, lastSlash + 1) : "/";
-  return `${u.origin}${dir}`;
+export function getVodProxySecretFingerprint(secret: string): string {
+  const trimmed = typeof secret === "string" ? secret.trim() : "";
+  if (!trimmed) return "";
+  let hash = 2166136261;
+  for (let i = 0; i < trimmed.length; i++) {
+    hash ^= trimmed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `k${(hash >>> 0).toString(16)}`;
 }
 
 function getWebCrypto(): Crypto | undefined {
@@ -94,68 +102,151 @@ export async function createVodProxySigner(
     typeof exp === "number" && Number.isInteger(exp)
       ? exp
       : Math.floor(Date.now() / 1000) + VOD_PROXY_SIGN_TTL_SEC;
-  const prefixCache = new Map<string, string>();
+  const authCache = new Map<string, string>();
+
+  const signExactAuthQuery = async (
+    targetUrl: string,
+    mode: VodProxyMode
+  ): Promise<string> => {
+    const cacheKey = `${mode}\n${targetUrl}`;
+    const existing = authCache.get(cacheKey);
+    if (existing !== undefined) return existing;
+    const sig = await computeHmacToken(key, `${mode}\n${expSec}\nu:${targetUrl}`);
+    const auth = `exp=${expSec}&sig=${sig}`;
+    authCache.set(cacheKey, auth);
+    return auth;
+  };
 
   const signExactUrl = async (
     targetUrl: string,
     mode: VodProxyMode
   ): Promise<string> => {
-    const sig = await computeHmacToken(key, `${mode}\n${expSec}\nu:${targetUrl}`);
+    const auth = await signExactAuthQuery(targetUrl, mode);
     return `/api/vod/proxy?mode=${mode}&url=${encodeURIComponent(
       targetUrl
-    )}&exp=${expSec}&sig=${sig}`;
-  };
-
-  const signPrefixToken = async (
-    prefix: string,
-    mode: VodProxyMode
-  ): Promise<string> => {
-    const cacheKey = `${mode}\n${prefix}`;
-    const existing = prefixCache.get(cacheKey);
-    if (existing !== undefined) return existing;
-    const sig = await computeHmacToken(key, `${mode}\n${expSec}\np:${prefix}`);
-    prefixCache.set(cacheKey, sig);
-    return sig;
+    )}&${auth}`;
   };
 
   return {
     exp: expSec,
     signExactUrl,
-    signPrefixToken,
+    signExactAuthQuery,
   };
 }
 
-export async function verifyVodProxySignature(
+function normalizeGrantUrl(rawUrl: string): string | null {
+  const trimmed = typeof rawUrl === "string" ? rawUrl.trim() : "";
+  if (!trimmed || !/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    const pathLower = parsed.pathname.toLowerCase();
+    if (
+      !pathLower.includes(".m3u8") &&
+      (pathLower.endsWith(".ts") ||
+        pathLower.endsWith(".m4s") ||
+        pathLower.endsWith(".mp4") ||
+        pathLower.endsWith(".aac") ||
+        pathLower.endsWith(".mkv") ||
+        pathLower.endsWith(".webm"))
+    ) {
+      return null;
+    }
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+export async function authorizeVodResolveResponse(
+  resolved: VodResolveResponse,
+  signingSecret: string
+): Promise<VodResolveResponse> {
+  if (!resolved?.sources?.length || !signingSecret?.trim()) {
+    return resolved;
+  }
+  const signer = await createVodProxySigner(signingSecret);
+  if (!signer) return resolved;
+
+  const uniqueUrls = new Set<string>();
+  for (const src of resolved.sources) {
+    for (const ep of src.episodes || []) {
+      const norm = normalizeGrantUrl(ep.url);
+      if (norm) uniqueUrls.add(norm);
+    }
+    for (const season of src.seasons || []) {
+      for (const ep of season.episodes || []) {
+        const norm = normalizeGrantUrl(ep.url);
+        if (norm) uniqueUrls.add(norm);
+      }
+    }
+  }
+
+  if (uniqueUrls.size === 0) return resolved;
+
+  const authMap = new Map<string, string>();
+  await Promise.all(
+    Array.from(uniqueUrls).map(async (u) => {
+      authMap.set(u, await signer.signExactAuthQuery(u, "manifest"));
+    })
+  );
+
+  const attachEp = <T extends { url: string; proxyAuth?: string }>(ep: T): T => {
+    const norm = normalizeGrantUrl(ep.url);
+    const proxyAuth = norm ? authMap.get(norm) : undefined;
+    return proxyAuth ? { ...ep, proxyAuth } : ep;
+  };
+
+  return {
+    ...resolved,
+    sources: resolved.sources.map((src) => ({
+      ...src,
+      episodes: (src.episodes || []).map(attachEp),
+      ...(src.seasons
+        ? {
+            seasons: src.seasons.map((season) => ({
+              ...season,
+              episodes: (season.episodes || []).map(attachEp),
+            })),
+          }
+        : {}),
+    })),
+  };
+}
+
+export async function verifyVodProxySignatureDetailed(
   reqUrl: URL,
   signingSecret: string,
   manifestOnlyEnforced = false
-): Promise<boolean> {
+): Promise<{ ok: boolean; reason?: VodProxyVerifyReason }> {
   const trimmedSecret =
     typeof signingSecret === "string" ? signingSecret.trim() : "";
-  if (!trimmedSecret || !getWebCrypto()?.subtle) return false;
+  if (!trimmedSecret || !getWebCrypto()?.subtle) {
+    return { ok: false, reason: "sig-invalid" };
+  }
 
   const targetUrl = (reqUrl.searchParams.get("url") || "").trim();
   const sig = (reqUrl.searchParams.get("sig") || "").trim();
   const expRaw = (reqUrl.searchParams.get("exp") || "").trim();
-  const prefix = reqUrl.searchParams.get("p") || "";
 
-  if (!targetUrl || !sig || !/^\d+$/.test(expRaw)) return false;
+  if (!targetUrl || !sig || !/^\d+$/.test(expRaw)) {
+    return { ok: false, reason: "sig-missing" };
+  }
 
   const exp = Number(expRaw);
   const nowSec = Math.floor(Date.now() / 1000);
-  if (
-    !Number.isInteger(exp) ||
-    exp < nowSec ||
-    exp > nowSec + VOD_PROXY_SIGN_TTL_SEC + VOD_PROXY_MAX_FUTURE_SKEW_SEC
-  ) {
-    return false;
+  if (!Number.isInteger(exp) || exp < nowSec) {
+    return { ok: false, reason: "sig-expired" };
+  }
+  if (exp > nowSec + VOD_PROXY_SIGN_TTL_SEC + VOD_PROXY_MAX_FUTURE_SKEW_SEC) {
+    return { ok: false, reason: "sig-invalid" };
   }
 
   let targetParsed: URL;
   try {
     targetParsed = new URL(targetUrl);
   } catch {
-    return false;
+    return { ok: false, reason: "sig-invalid" };
   }
 
   const effectiveMode: VodProxyMode =
@@ -165,38 +256,11 @@ export async function verifyVodProxySignature(
 
   const key = await importHmacKey(trimmedSecret);
 
-  if (prefix) {
-    let prefixUrl: URL;
-    try {
-      prefixUrl = new URL(prefix);
-    } catch {
-      return false;
-    }
-    if (
-      (prefixUrl.protocol !== "http:" && prefixUrl.protocol !== "https:") ||
-      prefixUrl.username ||
-      prefixUrl.password ||
-      prefixUrl.search ||
-      prefixUrl.hash ||
-      prefixUrl.toString() !== prefix ||
-      !prefix.endsWith("/") ||
-      targetParsed.origin !== prefixUrl.origin ||
-      !targetParsed.toString().startsWith(prefix)
-    ) {
-      return false;
-    }
-    const expected = await computeHmacToken(
-      key,
-      `${effectiveMode}\n${exp}\np:${prefix}`
-    );
-    return timingSafeEqualStr(sig, expected);
-  }
-
   const expectedRaw = await computeHmacToken(
     key,
     `${effectiveMode}\n${exp}\nu:${targetUrl}`
   );
-  if (timingSafeEqualStr(sig, expectedRaw)) return true;
+  if (timingSafeEqualStr(sig, expectedRaw)) return { ok: true };
 
   const normalizedTarget = targetParsed.toString();
   if (normalizedTarget !== targetUrl) {
@@ -204,10 +268,23 @@ export async function verifyVodProxySignature(
       key,
       `${effectiveMode}\n${exp}\nu:${normalizedTarget}`
     );
-    if (timingSafeEqualStr(sig, expectedNorm)) return true;
+    if (timingSafeEqualStr(sig, expectedNorm)) return { ok: true };
   }
 
-  return false;
+  return { ok: false, reason: "sig-invalid" };
+}
+
+export async function verifyVodProxySignature(
+  reqUrl: URL,
+  signingSecret: string,
+  manifestOnlyEnforced = false
+): Promise<boolean> {
+  const res = await verifyVodProxySignatureDetailed(
+    reqUrl,
+    signingSecret,
+    manifestOnlyEnforced
+  );
+  return res.ok;
 }
 
 export function canFallbackToVodProxySignature(

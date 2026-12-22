@@ -1,0 +1,166 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="300" viewBox="0 0 420 300" fill="none">
+  <defs>
+    <clipPath id="wpPlayerClip">
+      <rect x="0.5" y="0.5" width="419" height="299" rx="18"/>
+    </clipPath>
+    <linearGradient id="wpSky" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#172033"/>
+      <stop offset="55%" stop-color="#0e131e"/>
+      <stop offset="100%" stop-color="#07080c"/>
+    </linearGradient>
+    <radialGradient id="wpGlow" cx="55%" cy="44%" r="58%">
+      <stop offset="0%" stop-color="#7c93c3" stop-opacity="0.34"/>
+      <stop offset="60%" stop-color="#2c3a59" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#07080c" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="wpScrim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#000000" stop-opacity="0"/>
+      <stop offset="46%" stop-color="#000000" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.96"/>
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#wpPlayerClip)">
+    <!-- Full-bleed Cinema Stage Background -->
+    <rect x="0" y="0" width="420" height="300" fill="url(#wpSky)"/>
+    <rect x="0" y="0" width="420" height="300" fill="url(#wpGlow)"/>
+    <path d="M0 202 L72 164 L140 184 L218 140 L296 176 L356 152 L420 180 L420 300 L0 300 Z" fill="#0b0e16" opacity="0.9"/>
+    <path d="M0 226 L116 198 L210 216 L316 188 L420 212 L420 300 L0 300 Z" fill="#050609"/>
+    <rect x="0" y="186" width="420" height="114" fill="url(#wpScrim)"/>
+
+    <!-- Top Player Overlay: Back + Live Watch Party Count + Synced Pill -->
+    <circle cx="32" cy="30" r="14.5" fill="rgba(18,18,18,0.78)" stroke="rgba(255,255,255,0.16)" stroke-width="1"/>
+    <g transform="translate(24.5 22.5) scale(0.625)" fill="none" stroke="#ffffff" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m12 19-7-7 7-7"/>
+      <path d="M19 12H5"/>
+    </g>
+
+    <rect x="54" y="15.5" width="58" height="29" rx="14.5" fill="rgba(20,83,45,0.48)" stroke="rgba(74,222,128,0.48)" stroke-width="1"/>
+    <g transform="translate(65.5 22.5) scale(0.625)" fill="none" stroke="#86efac" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/>
+      <circle cx="9" cy="7" r="4"/>
+      <path d="M22 21v-2a4 4 0 0 0-3-3.87"/>
+      <path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+    </g>
+    <text x="89" y="34.5" fill="#86efac" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12.5" font-weight="600">3</text>
+
+    <rect x="320" y="15.5" width="82" height="29" rx="14.5" fill="rgba(18,18,18,0.82)" stroke="rgba(255,255,255,0.18)" stroke-width="1"/>
+    <circle cx="335.5" cy="30" r="3.5" fill="#4ade80"/>
+    <text x="346.5" y="34.5" fill="#ffffff" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12" font-weight="600">Synced</text>
+
+    <!-- Floating Live Reactions Across Upper Video Area -->
+    <!-- Floating Fire -->
+    <line x1="142" y1="96" x2="184" y2="96" stroke="rgba(255,255,255,0.24)" stroke-width="1.3" stroke-linecap="round" stroke-dasharray="3 4.5"/>
+    <circle cx="115" cy="96" r="20" fill="rgba(18,18,18,0.74)" stroke="rgba(255,255,255,0.22)" stroke-width="1"/>
+    <g transform="translate(103 84) scale(1)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 2.5c2.2 3.1 6.5 6.2 6.5 11.1a6.5 6.5 0 0 1-13 0c0-2.6 1.2-4.6 2.6-6 .2 1.8 1 2.9 2 3.2C9.8 8.3 10.6 5.2 12 2.5Z"/>
+    </g>
+
+    <!-- Floating Laugh -->
+    <line x1="286" y1="78" x2="334" y2="78" stroke="rgba(255,255,255,0.24)" stroke-width="1.3" stroke-linecap="round" stroke-dasharray="3 4.5"/>
+    <circle cx="258" cy="78" r="20" fill="rgba(18,18,18,0.74)" stroke="rgba(255,255,255,0.22)" stroke-width="1"/>
+    <g transform="translate(246 66) scale(1)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="9.5"/>
+      <path d="M7.5 13.5h9a4.5 4.5 0 0 1-9 0Z"/>
+      <path d="m7.5 9.8 2.2-1.2"/>
+      <path d="m16.5 9.8-2.2-1.2"/>
+    </g>
+
+    <!-- Floating Wow -->
+    <line x1="348" y1="142" x2="386" y2="142" stroke="rgba(255,255,255,0.2)" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="3 4.5"/>
+    <circle cx="324" cy="142" r="18" fill="rgba(18,18,18,0.68)" stroke="rgba(255,255,255,0.18)" stroke-width="1"/>
+    <g transform="translate(313 131) scale(0.916667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="9.5"/>
+      <circle cx="9" cy="9.5" r="0.7" fill="#ffffff"/>
+      <circle cx="15" cy="9.5" r="0.7" fill="#ffffff"/>
+      <ellipse cx="12" cy="15.2" rx="2.1" ry="2.4"/>
+    </g>
+
+    <!-- Secondary Floating Fire -->
+    <line x1="210" y1="150" x2="240" y2="150" stroke="rgba(255,255,255,0.15)" stroke-width="1.1" stroke-linecap="round" stroke-dasharray="2.5 4"/>
+    <circle cx="188" cy="150" r="15.5" fill="rgba(18,18,18,0.56)" stroke="rgba(255,255,255,0.15)" stroke-width="1"/>
+    <g transform="translate(178.5 140.5) scale(0.791667)" fill="none" stroke="rgba(255,255,255,0.88)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 2.5c2.2 3.1 6.5 6.2 6.5 11.1a6.5 6.5 0 0 1-13 0c0-2.6 1.2-4.6 2.6-6 .2 1.8 1 2.9 2 3.2C9.8 8.3 10.6 5.2 12 2.5Z"/>
+    </g>
+
+    <!-- Progress Bar -->
+    <rect x="18" y="232" width="384" height="4" rx="2" fill="rgba(255,255,255,0.22)"/>
+    <rect x="18" y="232" width="234" height="4" rx="2" fill="rgba(255,255,255,0.36)"/>
+    <rect x="18" y="232" width="152" height="4" rx="2" fill="#ffffff"/>
+    <circle cx="170" cy="234" r="5" fill="#ffffff"/>
+
+    <!-- Bottom Player Control Row with Centered Monochrome Reaction Bar -->
+    <!-- Left: Play + Volume + Time -->
+    <g transform="translate(20 258) scale(0.75)" fill="#ffffff" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="6 3 20 12 6 21 6 3"/>
+    </g>
+    <g transform="translate(46 258) scale(0.75)" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+      <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+    </g>
+    <text x="72" y="271.5" fill="#ffffff" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="11.5" font-weight="500">14:44</text>
+
+    <!-- Center: 6 Monochrome Reaction Buttons (Laugh, Fire [hover], Wow, Sad, Angry, Poop) -->
+    <!-- 1. Laugh -->
+    <g transform="translate(128 257.5) scale(0.791667)" fill="none" stroke="rgba(255,255,255,0.9)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="9.5"/>
+      <path d="M7.5 13.5h9a4.5 4.5 0 0 1-9 0Z"/>
+      <path d="m7.5 9.8 2.2-1.2"/>
+      <path d="m16.5 9.8-2.2-1.2"/>
+    </g>
+
+    <!-- 2. Fire (hovered circle highlight) -->
+    <circle cx="168.5" cy="267" r="14.5" fill="rgba(255,255,255,0.18)"/>
+    <g transform="translate(159 257.5) scale(0.791667)" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 2.5c2.2 3.1 6.5 6.2 6.5 11.1a6.5 6.5 0 0 1-13 0c0-2.6 1.2-4.6 2.6-6 .2 1.8 1 2.9 2 3.2C9.8 8.3 10.6 5.2 12 2.5Z"/>
+    </g>
+
+    <!-- 3. Wow -->
+    <g transform="translate(190 257.5) scale(0.791667)" fill="none" stroke="rgba(255,255,255,0.9)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="9.5"/>
+      <circle cx="9" cy="9.5" r="0.7" fill="#ffffff"/>
+      <circle cx="15" cy="9.5" r="0.7" fill="#ffffff"/>
+      <ellipse cx="12" cy="15.2" rx="2.1" ry="2.4"/>
+    </g>
+
+    <!-- 4. Sad -->
+    <g transform="translate(221 257.5) scale(0.791667)" fill="none" stroke="rgba(255,255,255,0.9)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="9.5"/>
+      <circle cx="9" cy="9.5" r="0.7" fill="#ffffff"/>
+      <circle cx="15" cy="9.5" r="0.7" fill="#ffffff"/>
+      <path d="M8.5 16c1-1.6 2.2-2.2 3.5-2.2s2.5.6 3.5 2.2"/>
+      <path d="M17.2 11.2c.6 1 .9 1.7.9 2.2a1 1 0 0 1-2 0c0-.5.4-1.2 1.1-2.2Z"/>
+    </g>
+
+    <!-- 5. Angry -->
+    <g transform="translate(252 257.5) scale(0.791667)" fill="none" stroke="rgba(255,255,255,0.9)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="9.5"/>
+      <path d="m7.6 8.8 3 1.4"/>
+      <path d="m16.4 8.8-3 1.4"/>
+      <path d="M8.5 16c1-1.4 2.2-2 3.5-2s2.5.6 3.5 2"/>
+    </g>
+
+    <!-- 6. Poop -->
+    <g transform="translate(283 257.5) scale(0.791667)" fill="none" stroke="rgba(255,255,255,0.9)" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M12 4.5c.8 1.2 1 2.2.4 3.2 2 .1 3.3 1.3 3.1 3 2 .4 3.1 1.7 2.8 3.3 1.5.7 2.2 2 1.7 3.5-.5 1.3-1.8 2-3.4 2H7.4c-1.6 0-2.9-.7-3.4-2-.5-1.5.2-2.8 1.7-3.5-.3-1.6.8-2.9 2.8-3.3-.2-1.7 1.1-2.9 3.1-3-.6-1-.4-2 .4-3.2Z"/>
+    </g>
+
+    <!-- Right: AI + Fullscreen -->
+    <circle cx="352" cy="267" r="13.5" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>
+    <g transform="translate(343.5 258.5) scale(0.708333)" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <rect width="20" height="15" x="2" y="4.5" rx="3"/>
+      <path d="M7.2 15.5 9.7 8.5l2.5 7"/>
+      <path d="M8.1 13.4h3.2"/>
+      <path d="M15.8 8.5v7"/>
+    </g>
+
+    <circle cx="386" cy="267" r="13.5" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>
+    <g transform="translate(378 259) scale(0.666667)" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M8 3H5a2 2 0 0 0-2 2v3"/>
+      <path d="M21 8V5a2 2 0 0 0-2-2h-3"/>
+      <path d="M3 16v3a2 2 0 0 0 2 2h3"/>
+      <path d="M16 21h3a2 2 0 0 0 2-2v-3"/>
+    </g>
+  </g>
+  <rect x="0.5" y="0.5" width="419" height="299" rx="18" fill="none" stroke="#26262a" stroke-width="1"/>
+</svg>

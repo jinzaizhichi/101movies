@@ -3,6 +3,10 @@ import {
   configureVodSitesFromEnv,
   resolveStreamsForMedia,
 } from "../../_shared/tvboxService";
+import {
+  authorizeVodResolveResponse,
+  getVodProxySigningSecret,
+} from "../../_shared/vodProxySign";
 
 export const onRequestGet: PagesFunction = async (context) => {
   const url = new URL(context.request.url);
@@ -21,6 +25,7 @@ export const onRequestGet: PagesFunction = async (context) => {
   const seasonNumber =
     Number.isFinite(parsedSeason) && parsedSeason > 0 ? parsedSeason : undefined;
   const rawMode = url.searchParams.get("raw") === "1";
+  const bypassCache = url.searchParams.has("_r");
   const disabledStr = url.searchParams.get("disabled") || "";
   const disabledSiteIds = disabledStr
     ? disabledStr
@@ -41,6 +46,7 @@ export const onRequestGet: PagesFunction = async (context) => {
       tmdbApiKey: apiKey,
       seasonNumber,
       rawMode,
+      bypassCache,
       catalogDb: (context.env as any)?.CATALOG_DB,
       waitUntil: (promise) => context.waitUntil(promise),
     });
@@ -65,7 +71,11 @@ export const onRequestGet: PagesFunction = async (context) => {
       : isPastMovie
       ? "public, max-age=3600, s-maxage=43200, stale-while-revalidate=86400"
       : "public, max-age=1800, s-maxage=21600, stale-while-revalidate=86400";
-    return Response.json(resolved, {
+    const authorized = await authorizeVodResolveResponse(
+      resolved,
+      getVodProxySigningSecret(context.env as Record<string, any>)
+    );
+    return Response.json(authorized, {
       headers: {
         "Cache-Control": cacheControl,
       },

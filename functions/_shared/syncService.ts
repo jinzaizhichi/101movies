@@ -57,7 +57,7 @@ function getReadDb(
   return env.DB;
 }
 
-function resolveSyncDb(
+export function resolveSyncDb(
   env: SyncEnv,
   useReplica = false
 ): Pick<D1DatabaseLike, "prepare"> | null {
@@ -388,29 +388,94 @@ async function dbDeleteExpiredCodes(env: SyncEnv, now: number): Promise<void> {
   await db.prepare("DELETE FROM sync_codes WHERE expires_at <= ?").bind(now).run();
 }
 
-async function dbDeleteStaleUnpairedGroups(env: SyncEnv, cutoff: number): Promise<void> {
+async function dbDeleteStaleUnpairedGroups(
+  env: SyncEnv,
+  cutoff: number,
+  now: number
+): Promise<void> {
   const db = resolveSyncDb(env);
   if (!db) {
     const store = getMemoryStore();
+    const activeGroupIds = new Set<string>();
+    for (const codeRow of store.codes.values()) {
+      if (codeRow.expires_at > now) {
+        activeGroupIds.add(codeRow.group_id);
+      }
+    }
     for (const [k, v] of store.groups.entries()) {
-      if (v.paired === 0 && v.updated_at <= cutoff) store.groups.delete(k);
+      if (v.paired === 0 && v.updated_at <= cutoff && !activeGroupIds.has(k)) {
+        store.groups.delete(k);
+      }
     }
     return;
   }
   await db
-    .prepare("DELETE FROM sync_groups WHERE paired = 0 AND updated_at <= ?")
-    .bind(cutoff)
+    .prepare(
+      `DELETE FROM sync_groups
+       WHERE paired = 0
+         AND updated_at <= ?
+         AND NOT EXISTS (
+           SELECT 1 FROM sync_codes
+           WHERE sync_codes.group_id = sync_groups.group_id
+             AND sync_codes.expires_at > ?
+         )`
+    )
+    .bind(cutoff, now)
     .run();
 }
 
-async function dbGetCode(env: SyncEnv, code: string): Promise<SyncCodeRow | null> {
+async function dbConsumeCode(
+  env: SyncEnv,
+  code: string,
+  now: number
+): Promise<SyncCodeRow | null> {
   const db = resolveSyncDb(env);
   if (!db) {
-    return getMemoryStore().codes.get(code) || null;
+    const store = getMemoryStore();
+    const existing = store.codes.get(code) || null;
+    if (!existing) return null;
+    if (existing.expires_at <= now) {
+      store.codes.delete(code);
+      return null;
+    }
+    store.codes.delete(code);
+    return existing;
   }
   return db
-    .prepare("SELECT code, group_id, expires_at FROM sync_codes WHERE code = ?")
-    .bind(code)
+    .prepare(
+      "DELETE FROM sync_codes WHERE code = ? AND expires_at > ? RETURNING code, group_id, expires_at"
+    )
+    .bind(code, now)
+    .first<SyncCodeRow>();
+}
+
+async function dbRenewCode(
+  env: SyncEnv,
+  code: string,
+  groupId: string,
+  expiresAt: number,
+  now: number
+): Promise<SyncCodeRow | null> {
+  const db = resolveSyncDb(env);
+  if (!db) {
+    const store = getMemoryStore();
+    const existing = store.codes.get(code) || null;
+    if (!existing || existing.group_id !== groupId || existing.expires_at <= now) {
+      return null;
+    }
+    const updated: SyncCodeRow = {
+      code,
+      group_id: groupId,
+      expires_at: expiresAt,
+    };
+    store.codes.set(code, updated);
+    return updated;
+  }
+  return db
+    .prepare(
+      "UPDATE sync_codes SET expires_at = ? WHERE code = ? AND group_id = ? AND expires_at > ? RETURNING code, group_id, expires_at"
+    )
+    .bind(expiresAt, code, groupId, now)
     .first<SyncCodeRow>();
 }
 
@@ -526,13 +591,37 @@ export async function readSyncJsonBody(
   }
 }
 
+export function extractSyncGroupIdFromHeader(
+  authHeader: string | null | undefined,
+  fallback?: unknown
+): string {
+  const raw = typeof authHeader === "string" ? authHeader : "";
+  const match = raw.match(/^\s*Bearer\s+([a-zA-Z0-9_-]{8,64})\s*$/i);
+  if (match) {
+    return match[1];
+  }
+  return typeof fallback === "string" ? fallback.trim() : "";
+}
+
+export function extractSyncGroupId(
+  request: Request,
+  fallback?: unknown
+): string {
+  return extractSyncGroupIdFromHeader(
+    request.headers.get("Authorization"),
+    fallback
+  );
+}
+
 export async function handleCreateSyncCode(
   env: SyncEnv,
   rawBody: unknown,
-  waitUntil?: (promise: Promise<unknown>) => void
+  waitUntil?: (promise: Promise<unknown>) => void,
+  headerGroupId?: string
 ): Promise<SyncHandlerResult> {
   const body = (rawBody && typeof rawBody === "object" ? rawBody : {}) as {
     groupId?: unknown;
+    renewCode?: unknown;
     history?: unknown;
     saved?: unknown;
   };
@@ -542,8 +631,17 @@ export async function handleCreateSyncCode(
   const incomingHistory = sanitizeMediaList(body.history, MAX_HISTORY_ITEMS);
   const incomingSaved = sanitizeMediaList(body.saved, MAX_SAVED_ITEMS);
   const rawGroupId =
-    typeof body.groupId === "string" ? body.groupId.trim() : "";
+    headerGroupId && GROUP_ID_RE.test(headerGroupId.trim())
+      ? headerGroupId.trim()
+      : typeof body.groupId === "string"
+      ? body.groupId.trim()
+      : "";
   const requestedGroupId = GROUP_ID_RE.test(rawGroupId) ? rawGroupId : "";
+  const rawRenewCode =
+    typeof body.renewCode === "string"
+      ? body.renewCode.replace(/\D/g, "")
+      : "";
+  const requestedRenewCode = /^\d{4}$/.test(rawRenewCode) ? rawRenewCode : "";
 
   // Fail fast if sync storage is unavailable before building cleanup work
   resolveSyncDb(env);
@@ -552,7 +650,7 @@ export async function handleCreateSyncCode(
     lastSyncCleanupAt = now;
     const cleanupPromise = Promise.allSettled([
       dbDeleteExpiredCodes(env, now),
-      dbDeleteStaleUnpairedGroups(env, now - UNPAIRED_GROUP_TTL_MS),
+      dbDeleteStaleUnpairedGroups(env, now - UNPAIRED_GROUP_TTL_MS, now),
     ]);
     if (waitUntil) {
       try {
@@ -601,19 +699,31 @@ export async function handleCreateSyncCode(
     };
   }
 
-  const existingCode = prevRow
-    ? await dbGetActiveCodeForGroup(env, row.group_id, now)
-    : null;
+  const renewedRow =
+    prevRow && requestedRenewCode
+      ? await dbRenewCode(env, requestedRenewCode, row.group_id, expiresAt, now)
+      : null;
+
+  const existingCode =
+    !renewedRow && prevRow
+      ? await dbGetActiveCodeForGroup(env, row.group_id, now)
+      : null;
   const reuseExisting = Boolean(
     existingCode && existingCode.expires_at - now > REUSABLE_CODE_MIN_TTL_MS
   );
 
-  if (!payloadUnchanged || (!reuseExisting && (!prevRow || prevRow.paired === 0))) {
+  if (
+    !payloadUnchanged ||
+    (!renewedRow && !reuseExisting && (!prevRow || prevRow.paired === 0))
+  ) {
     await dbUpsertGroup(env, row);
   }
 
   let code: string;
-  if (reuseExisting && existingCode) {
+  if (renewedRow) {
+    code = renewedRow.code;
+    expiresAt = renewedRow.expires_at;
+  } else if (reuseExisting && existingCode) {
     code = existingCode.code;
     expiresAt = existingCode.expires_at;
   } else {
@@ -651,11 +761,8 @@ export async function handlePairSyncCode(
   }
 
   const now = Date.now();
-  const codeRow = await dbGetCode(env, code);
-  if (!codeRow || codeRow.expires_at <= now) {
-    if (codeRow) {
-      await dbDeleteCode(env, code);
-    }
+  const codeRow = await dbConsumeCode(env, code, now);
+  if (!codeRow) {
     return {
       status: 400,
       body: { ok: false, error: "Code is invalid or has expired." },
@@ -664,7 +771,6 @@ export async function handlePairSyncCode(
 
   const targetRow = await dbGetGroup(env, codeRow.group_id);
   if (!targetRow) {
-    await dbDeleteCode(env, code);
     return {
       status: 404,
       body: { ok: false, error: "Sync session not found." },
@@ -688,7 +794,6 @@ export async function handlePairSyncCode(
   };
 
   await dbUpsertGroup(env, updatedRow);
-  await dbDeleteCode(env, code);
 
   return {
     status: 200,
@@ -709,8 +814,8 @@ export async function handleGetSyncState(
   sinceRaw?: string | null
 ): Promise<SyncHandlerResult> {
   const groupId = String(groupIdRaw || "").trim();
-  if (!groupId) {
-    return { status: 400, body: { ok: false, error: "Missing groupId" } };
+  if (!groupId || !GROUP_ID_RE.test(groupId)) {
+    return { status: 400, body: { ok: false, error: "Invalid or missing groupId" } };
   }
 
   const sinceRawNum = sinceRaw ? Number(sinceRaw) : 0;
@@ -751,7 +856,8 @@ export async function handleGetSyncState(
 
 export async function handleUpdateSyncState(
   env: SyncEnv,
-  rawBody: unknown
+  rawBody: unknown,
+  headerGroupId?: string
 ): Promise<SyncHandlerResult> {
   const body = (rawBody && typeof rawBody === "object" ? rawBody : {}) as {
     groupId?: unknown;
@@ -761,7 +867,12 @@ export async function handleUpdateSyncState(
     savedMode?: unknown;
   };
 
-  const groupId = typeof body.groupId === "string" ? body.groupId.trim() : "";
+  const groupId =
+    headerGroupId && GROUP_ID_RE.test(headerGroupId.trim())
+      ? headerGroupId.trim()
+      : typeof body.groupId === "string"
+      ? body.groupId.trim()
+      : "";
   if (!groupId || !GROUP_ID_RE.test(groupId)) {
     return { status: 400, body: { ok: false, error: "Invalid or missing groupId" } };
   }

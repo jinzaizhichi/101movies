@@ -1,3 +1,4 @@
+import { tryRestoreBrowseFocus } from "../browseFocus";
 import { createMediaCard } from "../components/MediaCard";
 import { openSyncModal, type SyncModalController } from "../components/SyncModal";
 import { t } from "../i18n";
@@ -373,6 +374,7 @@ export function mountSavedCollection(
     appendGridPlaceholders(frag, placeholderCount);
     grid.appendChild(frag);
     stage.replaceChildren(grid);
+    tryRestoreBrowseFocus(grid);
   }
 
   window.addEventListener(

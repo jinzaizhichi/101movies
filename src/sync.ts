@@ -1,9 +1,12 @@
 import {
   activateBackupApi,
+  appendApiToken,
   deactivateBackupApi,
+  fetchWithAbortRace,
   getBackupApiOrigin,
   isBackupApiActive,
   isQuotaOrFailOpenResponse,
+  maybeReloadForStaleApiToken,
 } from "./api";
 import { isZh, t } from "./i18n";
 import type { MediaItem } from "./types";
@@ -25,7 +28,10 @@ const PROGRESS_SYNC_INTERVAL_MS = 180_000;
 
 let lastPullAt = 0;
 let pullPromise: Promise<boolean> | null = null;
+let pullAbort: AbortController | null = null;
 let pushInflightCount = 0;
+let syncEpoch = 0;
+let pushQueueTail: Promise<boolean> = Promise.resolve(false);
 
 let lastProgressPushAt = 0;
 let progressDirty = false;
@@ -373,8 +379,9 @@ async function fetchSyncOnce(
   if (externalSignal?.aborted) {
     throw new DOMException("Aborted", "AbortError");
   }
+  const wireUrl = appendApiToken(url);
   if (init.keepalive) {
-    return fetch(url, init);
+    return fetch(wireUrl, init);
   }
   const ac = new AbortController();
   let callerAborted = false;
@@ -390,7 +397,7 @@ async function fetchSyncOnce(
   }, SYNC_FETCH_TIMEOUT_MS);
 
   try {
-    return await fetch(url, { ...init, signal: ac.signal });
+    return await fetchWithAbortRace(wireUrl, init, ac.signal);
   } catch (err: any) {
     if (callerAborted || externalSignal?.aborted) {
       throw err?.name === "AbortError"
@@ -423,6 +430,7 @@ async function syncFetch(
   if (!backupOrigin) {
     try {
       const res = await fetchSyncOnce(path, init, externalSignal);
+      if (res.status === 403) maybeReloadForStaleApiToken(res, path);
       return {
         res,
         quotaOrUnavailable: isSyncFailoverStatus(res),
@@ -446,6 +454,7 @@ async function syncFetch(
         externalSignal
       );
       if (!isSyncFailoverStatus(backupRes)) {
+        if (backupRes.status === 403) maybeReloadForStaleApiToken(backupRes, path);
         return { res: backupRes, quotaOrUnavailable: false, offline: false };
       }
     } catch (err: any) {
@@ -458,6 +467,7 @@ async function syncFetch(
     try {
       const primaryRes = await fetchSyncOnce(path, init, externalSignal);
       if (!isSyncFailoverStatus(primaryRes)) {
+        if (primaryRes.status === 403) maybeReloadForStaleApiToken(primaryRes, path);
         deactivateBackupApi();
         clearSyncPaused();
         return { res: primaryRes, quotaOrUnavailable: false, offline: false };
@@ -476,6 +486,7 @@ async function syncFetch(
   try {
     primaryRes = await fetchSyncOnce(path, init, externalSignal);
     if (!isSyncFailoverStatus(primaryRes)) {
+      if (primaryRes.status === 403) maybeReloadForStaleApiToken(primaryRes, path);
       return { res: primaryRes, quotaOrUnavailable: false, offline: false };
     }
   } catch (err: any) {
@@ -495,6 +506,7 @@ async function syncFetch(
       externalSignal
     );
     if (!isSyncFailoverStatus(backupRes)) {
+      if (backupRes.status === 403) maybeReloadForStaleApiToken(backupRes, path);
       activateBackupApi();
       clearSyncPaused();
       return { res: backupRes, quotaOrUnavailable: false, offline: false };
@@ -515,9 +527,9 @@ function getDailySyncLimitMessage(): string {
 
 export async function requestSyncCode(
   signal?: AbortSignal,
-  opts?: { forceFresh?: boolean; bypassLocalCache?: boolean }
+  opts?: { forceFresh?: boolean; bypassLocalCache?: boolean; renewCode?: string }
 ): Promise<SyncCodeResponse> {
-  if (!opts?.forceFresh && !opts?.bypassLocalCache) {
+  if (!opts?.forceFresh && !opts?.bypassLocalCache && !opts?.renewCode) {
     const cached = getCachedActiveSyncCode(REUSABLE_SYNC_CODE_MIN_TTL_MS);
     if (cached) {
       return cached;
@@ -528,13 +540,18 @@ export async function requestSyncCode(
   const history = readJsonArray(WATCH_HISTORY_KEY);
   const saved = readJsonArray(WATCH_LATER_KEY);
 
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (existingGroupId) {
+    headers.Authorization = `Bearer ${existingGroupId}`;
+  }
+
   const { res, quotaOrUnavailable, offline } = await syncFetch(
     "/api/sync/code",
     {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({
-        groupId: existingGroupId,
+        ...(opts?.renewCode ? { renewCode: opts.renewCode } : {}),
         history,
         saved,
       }),
@@ -588,10 +605,14 @@ export async function checkPendingGroupPaired(
   signal?: AbortSignal
 ): Promise<boolean> {
   if (!pendingGroupId || isDeviceSynced()) return isDeviceSynced();
+  const epoch = syncEpoch;
   try {
     const { res, quotaOrUnavailable, offline } = await syncFetch(
-      `/api/sync/state?groupId=${encodeURIComponent(pendingGroupId)}`,
-      { cache: "no-store" },
+      "/api/sync/state",
+      {
+        cache: "no-store",
+        headers: { Authorization: `Bearer ${pendingGroupId}` },
+      },
       signal
     );
     if (quotaOrUnavailable && !offline) {
@@ -607,7 +628,9 @@ export async function checkPendingGroupPaired(
       updatedAt?: number;
     };
     if (!data.ok || !data.paired) return false;
+    if (epoch !== syncEpoch || isDeviceSynced()) return false;
 
+    syncEpoch++;
     localStorage.setItem(SYNC_GROUP_ID_KEY, pendingGroupId);
     setPendingGroupId(null);
     clearCachedActiveSyncCode();
@@ -666,6 +689,9 @@ export async function pairWithSyncCode(
       };
     }
 
+    syncEpoch++;
+    pullAbort?.abort();
+    pullAbort = null;
     localStorage.setItem(SYNC_GROUP_ID_KEY, data.groupId);
     setPendingGroupId(null);
     setPendingSyncPush(false);
@@ -706,13 +732,21 @@ export async function pullSyncState(force = false): Promise<boolean> {
     return pullPromise;
   }
 
+  const epoch = syncEpoch;
+  const controller = new AbortController();
+  pullAbort = controller;
+
   pullPromise = (async () => {
     try {
       const since = getLocalUpdatedAt();
-      const qs = since > 0 ? `&since=${since}` : "";
+      const qs = since > 0 ? `?since=${since}` : "";
       const { res, quotaOrUnavailable, offline } = await syncFetch(
-        `/api/sync/state?groupId=${encodeURIComponent(groupId)}${qs}`,
-        { cache: "no-store" }
+        `/api/sync/state${qs}`,
+        {
+          cache: "no-store",
+          headers: { Authorization: `Bearer ${groupId}` },
+        },
+        controller.signal
       );
       lastPullAt = Date.now();
       if (quotaOrUnavailable && !offline) {
@@ -732,7 +766,15 @@ export async function pullSyncState(force = false): Promise<boolean> {
       clearSyncPaused();
       if (data.unchanged) return false;
 
-      if (progressDirty || pushInflightCount > 0) return false;
+      if (
+        epoch !== syncEpoch ||
+        getSyncGroupId() !== groupId ||
+        progressDirty ||
+        pushInflightCount > 0 ||
+        (typeof data.updatedAt === "number" && data.updatedAt < getLocalUpdatedAt())
+      ) {
+        return false;
+      }
       if (Array.isArray(data.history)) writeJsonArray(WATCH_HISTORY_KEY, data.history);
       if (Array.isArray(data.saved)) writeJsonArray(WATCH_LATER_KEY, data.saved);
       setLocalUpdatedAt(data.updatedAt);
@@ -741,6 +783,9 @@ export async function pullSyncState(force = false): Promise<boolean> {
     } catch {
       return false;
     } finally {
+      if (pullAbort === controller) {
+        pullAbort = null;
+      }
       pullPromise = null;
     }
   })();
@@ -754,10 +799,10 @@ export interface PushSyncOptions {
   historyMode?: "merge" | "replace";
   savedMode?: "merge" | "replace";
   keepalive?: boolean;
+  markPendingBeforeFlight?: boolean;
 }
 
-export async function pushSyncState(opts: PushSyncOptions): Promise<boolean> {
-  attachSyncLifecycleListeners();
+async function executePushSync(opts: PushSyncOptions): Promise<boolean> {
   const groupId = getSyncGroupId();
   if (!groupId) return false;
 
@@ -766,16 +811,28 @@ export async function pushSyncState(opts: PushSyncOptions): Promise<boolean> {
     return false;
   }
 
+  const epoch = ++syncEpoch;
+  pullAbort?.abort();
+  pullAbort = null;
+
   const hadPendingOffline = hasPendingSyncPush();
+  if (opts.markPendingBeforeFlight) {
+    // Persist pending marker synchronously before pagehide keepalive flight; cleared on success
+    setPendingSyncPush(true);
+  }
   const effectiveHistory =
     opts.history !== undefined
-      ? opts.history
+      ? opts.keepalive
+        ? opts.history
+        : readJsonArray(WATCH_HISTORY_KEY)
       : hadPendingOffline
       ? readJsonArray(WATCH_HISTORY_KEY)
       : undefined;
   const effectiveSaved =
     opts.saved !== undefined
-      ? opts.saved
+      ? opts.keepalive
+        ? opts.saved
+        : readJsonArray(WATCH_LATER_KEY)
       : hadPendingOffline
       ? readJsonArray(WATCH_LATER_KEY)
       : undefined;
@@ -791,10 +848,12 @@ export async function pushSyncState(opts: PushSyncOptions): Promise<boolean> {
       "/api/sync/state",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${groupId}`,
+        },
         keepalive: Boolean(opts.keepalive),
         body: JSON.stringify({
-          groupId,
           history: effectiveHistory,
           saved: effectiveSaved,
           historyMode: effectiveHistoryMode,
@@ -803,12 +862,12 @@ export async function pushSyncState(opts: PushSyncOptions): Promise<boolean> {
       }
     );
     if (quotaOrUnavailable && !offline) {
-      setPendingSyncPush(true);
+      if (getSyncGroupId() === groupId) setPendingSyncPush(true);
       markSyncPaused();
       return false;
     }
     if (offline || !res || !res.ok) {
-      setPendingSyncPush(true);
+      if (getSyncGroupId() === groupId) setPendingSyncPush(true);
       return false;
     }
 
@@ -819,10 +878,13 @@ export async function pushSyncState(opts: PushSyncOptions): Promise<boolean> {
       updatedAt?: number;
     };
     if (!data.ok) {
-      setPendingSyncPush(true);
+      if (getSyncGroupId() === groupId) setPendingSyncPush(true);
       return false;
     }
 
+    if (getSyncGroupId() !== groupId || epoch !== syncEpoch) {
+      return false;
+    }
     if (effectiveHistoryMode === "merge" && Array.isArray(data.history)) {
       writeJsonArray(WATCH_HISTORY_KEY, data.history);
     }
@@ -832,7 +894,7 @@ export async function pushSyncState(opts: PushSyncOptions): Promise<boolean> {
     setLocalUpdatedAt(data.updatedAt);
     lastPullAt = Date.now();
     clearSyncPaused();
-    if (hadPendingOffline || opts.keepalive) {
+    if (hadPendingOffline || opts.keepalive || opts.markPendingBeforeFlight) {
       setPendingSyncPush(false);
       if (hadPendingOffline) {
         notifySyncUpdated();
@@ -840,11 +902,27 @@ export async function pushSyncState(opts: PushSyncOptions): Promise<boolean> {
     }
     return true;
   } catch {
-    setPendingSyncPush(true);
+    if (getSyncGroupId() === groupId) setPendingSyncPush(true);
     return false;
   } finally {
     pushInflightCount = Math.max(0, pushInflightCount - 1);
   }
+}
+
+export async function pushSyncState(opts: PushSyncOptions): Promise<boolean> {
+  attachSyncLifecycleListeners();
+  if (!getSyncGroupId()) return false;
+
+  if (opts.keepalive) {
+    return executePushSync(opts);
+  }
+
+  const next = pushQueueTail.then(
+    () => executePushSync(opts),
+    () => executePushSync(opts)
+  );
+  pushQueueTail = next.catch(() => false);
+  return next;
 }
 
 function attachSyncLifecycleListeners(): void {
@@ -897,19 +975,19 @@ export function flushHistoryProgressSync(keepalive = false): void {
   }
   progressDirty = false;
   lastProgressPushAt = Date.now();
-  if (keepalive) {
-    // Persist pending marker synchronously before pagehide keepalive flight; cleared on success
-    setPendingSyncPush(true);
-  }
   const history = readJsonArray(WATCH_HISTORY_KEY);
   void pushSyncState({
     history,
     historyMode: "merge",
     keepalive,
+    markPendingBeforeFlight: keepalive,
   });
 }
 
 export function disconnectSync(mode: "keep" | "clear"): void {
+  syncEpoch++;
+  pullAbort?.abort();
+  pullAbort = null;
   if (progressSyncTimer) {
     clearTimeout(progressSyncTimer);
     progressSyncTimer = null;

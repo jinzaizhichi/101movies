@@ -161,6 +161,7 @@ export interface VodSite {
 export interface VodEpisode {
   name: string;
   url: string;
+  proxyAuth?: string;
 }
 
 export interface VodPlayGroup {

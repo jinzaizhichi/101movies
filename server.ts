@@ -22,6 +22,7 @@ import {
   getDanmuApiUrl,
 } from "./functions/_shared/danmuService";
 import {
+  extractSyncGroupIdFromHeader,
   handleCreateSyncCode,
   handleGetSyncState,
   handlePairSyncCode,
@@ -29,12 +30,11 @@ import {
 } from "./functions/_shared/syncService";
 import {
   handleVodProxyRequest,
-  isBlockedSegmentPath,
-  validateProxyTargetUrl,
 } from "./functions/_shared/vodProxy";
 import {
-  createVodProxySigner,
+  authorizeVodResolveResponse,
   getVodProxySigningSecret,
+  verifyVodProxySignature,
 } from "./functions/_shared/vodProxySign";
 import {
   configureVodSitesFromEnv,
@@ -265,7 +265,13 @@ async function startServer() {
 
   app.post("/api/sync/code", async (req, res) => {
     try {
-      const result = await handleCreateSyncCode(localSyncEnv, req.body);
+      const headerGroupId = extractSyncGroupIdFromHeader(req.get("authorization"));
+      const result = await handleCreateSyncCode(
+        localSyncEnv,
+        req.body,
+        undefined,
+        headerGroupId
+      );
       res.setHeader("Cache-Control", "no-store");
       return res.status(result.status).json(result.body);
     } catch (err: any) {
@@ -289,7 +295,10 @@ async function startServer() {
 
   app.get("/api/sync/state", async (req, res) => {
     try {
-      const groupId = String(req.query.groupId || "");
+      const groupId = extractSyncGroupIdFromHeader(
+        req.get("authorization"),
+        req.query.groupId
+      );
       const since = req.query.since ? String(req.query.since) : undefined;
       const result = await handleGetSyncState(localSyncEnv, groupId, since);
       res.setHeader("Cache-Control", "no-store");
@@ -303,7 +312,12 @@ async function startServer() {
 
   app.post("/api/sync/state", async (req, res) => {
     try {
-      const result = await handleUpdateSyncState(localSyncEnv, req.body);
+      const headerGroupId = extractSyncGroupIdFromHeader(req.get("authorization"));
+      const result = await handleUpdateSyncState(
+        localSyncEnv,
+        req.body,
+        headerGroupId
+      );
       res.setHeader("Cache-Control", "no-store");
       return res.status(result.status).json(result.body);
     } catch (err: any) {
@@ -377,6 +391,7 @@ async function startServer() {
     const seasonNumber =
       Number.isFinite(parsedSeason) && parsedSeason > 0 ? parsedSeason : undefined;
     const rawMode = String(req.query.raw || "") === "1";
+    const bypassCache = req.query._r !== undefined;
     const disabledStr = req.query.disabled ? String(req.query.disabled) : "";
     const disabledSiteIds = disabledStr
       ? disabledStr
@@ -394,8 +409,13 @@ async function startServer() {
         tmdbApiKey: TMDB_API_KEY,
         seasonNumber,
         rawMode,
+        bypassCache,
       });
-      res.json(resolved);
+      const authorized = await authorizeVodResolveResponse(
+        resolved,
+        getVodProxySigningSecret(process.env)
+      );
+      res.json(authorized);
     } catch (err) {
       console.error("Failed to resolve VOD streams:", err);
       res.status(500).json({ error: "Failed to resolve VOD streams" });
@@ -412,27 +432,16 @@ async function startServer() {
     const mode = "manifest";
     const signingSecret = getVodProxySigningSecret(process.env);
 
-    if (req.query.sign === "1") {
-      const validation = validateProxyTargetUrl(targetUrl);
-      if ("reason" in validation) {
-        return res
-          .status(400)
-          .set("Cache-Control", "no-store")
-          .json({ error: validation.reason });
+    if (signingSecret) {
+      const fullReqUrl = new URL(req.originalUrl, reqOrigin);
+      const signedOk = await verifyVodProxySignature(
+        fullReqUrl,
+        signingSecret,
+        true
+      );
+      if (!signedOk) {
+        return res.status(403).set("Cache-Control", "no-store").send("Forbidden");
       }
-      if (isBlockedSegmentPath(validation.url.pathname.toLowerCase())) {
-        return res
-          .status(403)
-          .set("Cache-Control", "no-store")
-          .json({ error: "Segment proxying disabled" });
-      }
-      const signer = await createVodProxySigner(signingSecret);
-      const signedUrl = signer
-        ? await signer.signExactUrl(targetUrl, mode)
-        : `/api/vod/proxy?mode=${mode}&url=${encodeURIComponent(targetUrl)}`;
-      return res
-        .set("Cache-Control", "no-store")
-        .json({ url: signedUrl, exp: signer?.exp ?? 0 });
     }
 
     const proxyRes = await handleVodProxyRequest({

@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "node scripts/prepare-adfilter.mjs && vite build",
+    "build": "node scripts/prepare-adfilter.mjs && vite build && node scripts/fetch-tv-apk.mjs",
     "pages:dev": "wrangler pages dev dist",
     "pages:deploy": "wrangler pages deploy dist",
     "build:server": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
@@ -26,10 +26,11 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261109.1",
+    "@trystero-p2p/mqtt": "0.27.0",
     "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@websr/webgl": "^0.1.0",
-    "@websr/websr": "^0.1.1",
+    "@websr/websr": "^0.2.0",
     "esbuild": "^0.25.0",
     "tsx": "^4.21.0",
     "typescript": "~5.8.2",

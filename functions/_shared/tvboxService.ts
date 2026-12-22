@@ -6,6 +6,7 @@ import {
   generateZhTitleVariants,
   getAllVodSites,
   getFastProbeVodSites,
+  getTmdbCandidateMetadata,
   hasPlayableStreamWithoutParsing,
   isIncompatibleTvSpinOffOrAdaptation,
   isIncompatibleVodCategory,
@@ -130,6 +131,8 @@ async function probeVodSiteForMedia(
       const vodName = String(item.vod_name || "").trim();
       const vodSub = String(item.vod_sub || "").trim();
       const vodRemarks = String(item.vod_remarks || "").trim();
+      const simpName = toSimplifiedChinese(vodName);
+      const simpRemarks = toSimplifiedChinese(vodRemarks);
       const vodPlayFrom = String(item.vod_play_from || "").trim();
       const vodYearMatch = String(item.vod_year || "").match(/(19|20)\d{2}/);
       const vodYear = vodYearMatch ? vodYearMatch[0] : "";
@@ -145,13 +148,13 @@ async function probeVodSiteForMedia(
           vodSub,
           targetTitles
         ) ||
-        vodName.includes("解说") ||
-        vodName.includes("预告") ||
-        vodName.includes("短剧") ||
-        vodRemarks.includes("预告") ||
-        vodRemarks.includes("花絮") ||
-        vodRemarks.includes("先导") ||
-        vodRemarks.includes("电影解说")
+        simpName.includes("解说") ||
+        simpName.includes("预告") ||
+        simpName.includes("短剧") ||
+        simpRemarks.includes("预告") ||
+        simpRemarks.includes("花絮") ||
+        simpRemarks.includes("先导") ||
+        simpRemarks.includes("电影解说")
       ) {
         continue;
       }
@@ -311,7 +314,6 @@ async function prepareProbeContext(
   // Only look up TMDB detail translations when allowed (skipped during Pass 1 D1 lookup)
   if (
     !skipTmdbDetail &&
-    !primaryZhTitle &&
     tmdbApiKey &&
     (!tmdbDetailBudget || tmdbDetailBudget.used < tmdbDetailBudget.max) &&
     tracker.used < tracker.max - 2 &&
@@ -451,6 +453,7 @@ export async function resolveStreamsForMedia(params: {
   tmdbApiKey?: string;
   seasonNumber?: number;
   rawMode?: boolean;
+  bypassCache?: boolean;
   catalogDb?: CatalogDbLike;
   waitUntil?: (promise: Promise<unknown>) => void;
 }) {
@@ -508,43 +511,47 @@ export async function checkMediaHasPlayableStreams(
   }
 
   if (catalogReady && catalogDb) {
-    const enabledSiteIds = new Set(
-      getAllVodSites()
-        .filter((s) => s.enabled !== false)
-        .map((s) => s.id)
-    );
-    let hits = await queryCatalogForAvailability(
-      catalogDb,
-      [ctx],
-      enabledSiteIds
-    );
-    let available = hits.has(ctx.idx);
-    if (!available && !ctx.primaryZhTitle && tmdbApiKey) {
-      const enriched = await prepareProbeContext(
-        0,
-        item,
-        defaultType,
-        tmdbApiKey,
-        tracker,
-        undefined,
-        false
+    try {
+      const enabledSiteIds = new Set(
+        getAllVodSites()
+          .filter((s) => s.enabled !== false)
+          .map((s) => s.id)
       );
-      if (
-        enriched &&
-        (enriched.primaryZhTitle ||
-          enriched.preparedTargets.length > ctx.preparedTargets.length)
-      ) {
-        ctx = enriched;
-        hits = await queryCatalogForAvailability(
-          catalogDb,
-          [ctx],
-          enabledSiteIds
+      let hits = await queryCatalogForAvailability(
+        catalogDb,
+        [ctx],
+        enabledSiteIds
+      );
+      let available = hits.has(ctx.idx);
+      if (!available && tmdbApiKey) {
+        const enriched = await prepareProbeContext(
+          0,
+          item,
+          defaultType,
+          tmdbApiKey,
+          tracker,
+          undefined,
+          false
         );
-        available = hits.has(ctx.idx);
+        if (
+          enriched &&
+          (enriched.primaryZhTitle ||
+            enriched.preparedTargets.length > ctx.preparedTargets.length)
+        ) {
+          ctx = enriched;
+          hits = await queryCatalogForAvailability(
+            catalogDb,
+            [ctx],
+            enabledSiteIds
+          );
+          available = hits.has(ctx.idx);
+        }
       }
+      storeAvailabilityCache(ctx.availKey, available, ctx.primaryZhTitle);
+      return { available, primaryZhTitle: ctx.primaryZhTitle };
+    } catch (err) {
+      console.warn("[vodCatalog] checkMediaHasPlayableStreams failed, falling back to live probe:", err);
     }
-    storeAvailabilityCache(ctx.availKey, available, ctx.primaryZhTitle);
-    return { available, primaryZhTitle: ctx.primaryZhTitle };
   }
 
   const fastProbeSites = getFastProbeVodSites();
@@ -611,7 +618,8 @@ export async function filterItemsByServerAvailability(
   tmdbApiKey?: string,
   concurrency = 12,
   budgetTracker: { used: number; max: number } = { used: 0, max: 32 },
-  catalogDb?: CatalogDbLike
+  catalogDb?: CatalogDbLike,
+  maxAvailableItems = 20
 ): Promise<any[]> {
   if (!Array.isArray(items) || items.length === 0) return [];
   const catalogReady = Boolean(catalogDb && (await isCatalogReady(catalogDb)));
@@ -620,7 +628,6 @@ export async function filterItemsByServerAvailability(
 
   const results: (any | null)[] = new Array(items.length).fill(null);
   // Strict Cloudflare subrequest budget: max 32 out of 50 (reserving room for TMDB & redirects)
-  const maxAvailableItems = 20;
   let availableCount = 0;
   // Cached lower-ranked hits must not displace earlier, unprobed candidates.
   const hasEnoughResultsBefore = (idx: number) =>
@@ -681,93 +688,110 @@ export async function filterItemsByServerAvailability(
   preparedContexts.sort((a, b) => a.idx - b.idx);
 
   if (catalogReady && catalogDb) {
-    const enabledSiteIds = new Set(
-      getAllVodSites()
-        .filter((s) => s.enabled !== false)
-        .map((s) => s.id)
-    );
-    const hitIndices = await queryCatalogForAvailability(
-      catalogDb,
-      preparedContexts,
-      enabledSiteIds
-    );
-    for (const ctx of preparedContexts) {
-      if (hitIndices.has(ctx.idx) && !hasEnoughResultsBefore(ctx.idx)) {
-        availableCount++;
-        results[ctx.idx] = applyAvailabilityTitle(ctx.item, ctx.primaryZhTitle);
+    try {
+      const enabledSiteIds = new Set(
+        getAllVodSites()
+          .filter((s) => s.enabled !== false)
+          .map((s) => s.id)
+      );
+      const hitIndices = await queryCatalogForAvailability(
+        catalogDb,
+        preparedContexts,
+        enabledSiteIds
+      );
+      for (const ctx of preparedContexts) {
+        if (hitIndices.has(ctx.idx) && !hasEnoughResultsBefore(ctx.idx)) {
+          availableCount++;
+          results[ctx.idx] = applyAvailabilityTitle(ctx.item, ctx.primaryZhTitle);
+        }
       }
-    }
 
-    const detailCandidates: ProbeContext[] = [];
-    for (const ctx of preparedContexts) {
-      if (hitIndices.has(ctx.idx)) continue;
-      if (hasEnoughResultsBefore(ctx.idx)) break;
-      if (!ctx.primaryZhTitle) {
+      const detailCandidates: ProbeContext[] = [];
+      for (const ctx of preparedContexts) {
+        if (hitIndices.has(ctx.idx)) continue;
+        if (hasEnoughResultsBefore(ctx.idx)) break;
         detailCandidates.push(ctx);
       }
-    }
 
-    if (detailCandidates.length > 0 && tmdbApiKey) {
-      const changedContexts: ProbeContext[] = [];
-      let detailCursor = 0;
-      const detailPoolSize = Math.min(contextPoolSize, detailCandidates.length);
-      await Promise.all(
-        Array.from({ length: detailPoolSize }, async () => {
-          while (true) {
-            const pos = detailCursor++;
-            if (pos >= detailCandidates.length) break;
-            const orig = detailCandidates[pos];
-            const enriched = await prepareProbeContext(
-              orig.idx,
-              orig.item,
-              defaultType,
-              tmdbApiKey,
-              budgetTracker,
-              tmdbDetailBudget,
-              false
-            );
-            if (
-              enriched &&
-              (enriched.primaryZhTitle ||
-                enriched.preparedTargets.length > orig.preparedTargets.length)
-            ) {
-              changedContexts.push(enriched);
+      const enrichedAttempted = new Set<number>();
+      if (detailCandidates.length > 0 && tmdbApiKey) {
+        const changedContexts: ProbeContext[] = [];
+        let detailCursor = 0;
+        const detailPoolSize = Math.min(contextPoolSize, detailCandidates.length);
+        await Promise.all(
+          Array.from({ length: detailPoolSize }, async () => {
+            while (true) {
+              const pos = detailCursor++;
+              if (pos >= detailCandidates.length) break;
+              const orig = detailCandidates[pos];
+              if (
+                tmdbDetailBudget.used >= tmdbDetailBudget.max ||
+                budgetTracker.used >= budgetTracker.max - 2
+              ) {
+                break;
+              }
+              enrichedAttempted.add(orig.idx);
+              const enriched = await prepareProbeContext(
+                orig.idx,
+                orig.item,
+                defaultType,
+                tmdbApiKey,
+                budgetTracker,
+                tmdbDetailBudget,
+                false
+              );
+              if (
+                enriched &&
+                (enriched.primaryZhTitle ||
+                  enriched.preparedTargets.length > orig.preparedTargets.length)
+              ) {
+                changedContexts.push(enriched);
+              }
             }
-          }
-        })
-      );
-
-      if (changedContexts.length > 0) {
-        const enrichedByIdx = new Map(changedContexts.map((c) => [c.idx, c]));
-        for (let i = 0; i < preparedContexts.length; i++) {
-          const replacement = enrichedByIdx.get(preparedContexts[i].idx);
-          if (replacement) preparedContexts[i] = replacement;
-        }
-        const pass2Hits = await queryCatalogForAvailability(
-          catalogDb,
-          changedContexts,
-          enabledSiteIds
+          })
         );
-        for (const hIdx of pass2Hits) {
-          hitIndices.add(hIdx);
-        }
-        for (const ctx of changedContexts) {
-          if (hitIndices.has(ctx.idx) && !results[ctx.idx] && !hasEnoughResultsBefore(ctx.idx)) {
-            availableCount++;
-            results[ctx.idx] = applyAvailabilityTitle(ctx.item, ctx.primaryZhTitle);
+
+        if (changedContexts.length > 0) {
+          const enrichedByIdx = new Map(changedContexts.map((c) => [c.idx, c]));
+          for (let i = 0; i < preparedContexts.length; i++) {
+            const replacement = enrichedByIdx.get(preparedContexts[i].idx);
+            if (replacement) preparedContexts[i] = replacement;
+          }
+          const pass2Hits = await queryCatalogForAvailability(
+            catalogDb,
+            changedContexts,
+            enabledSiteIds
+          );
+          for (const hIdx of pass2Hits) {
+            hitIndices.add(hIdx);
+          }
+          for (const ctx of changedContexts) {
+            if (hitIndices.has(ctx.idx) && !results[ctx.idx] && !hasEnoughResultsBefore(ctx.idx)) {
+              availableCount++;
+              results[ctx.idx] = applyAvailabilityTitle(ctx.item, ctx.primaryZhTitle);
+            }
           }
         }
       }
-    }
 
-    for (const ctx of preparedContexts) {
-      storeAvailabilityCache(
-        ctx.availKey,
-        hitIndices.has(ctx.idx),
-        ctx.primaryZhTitle
-      );
+      for (const ctx of preparedContexts) {
+        const isHit = hitIndices.has(ctx.idx);
+        if (isHit) {
+          storeAvailabilityCache(ctx.availKey, true, ctx.primaryZhTitle);
+        } else if (!tmdbApiKey || enrichedAttempted.has(ctx.idx)) {
+          storeAvailabilityCache(ctx.availKey, false, ctx.primaryZhTitle);
+        }
+      }
+      return results.filter(Boolean).slice(0, maxAvailableItems);
+    } catch (err) {
+      for (const ctx of preparedContexts) {
+        if (results[ctx.idx]) {
+          results[ctx.idx] = null;
+          availableCount = Math.max(0, availableCount - 1);
+        }
+      }
+      console.warn("[vodCatalog] availability lookup failed, falling back to live probe:", err);
     }
-    return results.filter(Boolean).slice(0, maxAvailableItems);
   }
 
   const pass1Site = fastProbeSites[0];

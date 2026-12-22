@@ -64,6 +64,18 @@ function buildOgMetadata(
   };
 }
 
+function withPlayerPageHeaders(res: Response): Response {
+  const headers = new Headers(res.headers);
+  headers.delete("Link");
+  headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
+  headers.set("Cache-Control", "public, max-age=0, must-revalidate");
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  });
+}
+
 async function fetchBaseSpaHtml(context: EventContext<any, any, any>, origin: string): Promise<Response> {
   const assets = context.env?.ASSETS as { fetch?: typeof fetch } | undefined;
   if (assets && typeof assets.fetch === "function") {
@@ -72,13 +84,13 @@ async function fetchBaseSpaHtml(context: EventContext<any, any, any>, origin: st
       const assetRes = await assets.fetch(new URL("/", origin).toString());
       const contentType = assetRes.headers.get("content-type") || "";
       if (assetRes.ok && contentType.includes("text/html")) {
-        return assetRes;
+        return withPlayerPageHeaders(assetRes);
       }
     } catch {
       // Fall back to context.next() below
     }
   }
-  return context.next();
+  return withPlayerPageHeaders(await context.next());
 }
 
 async function readCachedOgMetadata(
@@ -187,6 +199,7 @@ export const onRequestGet: PagesFunction = async (context) => {
   headers.delete("etag");
   headers.set("Content-Type", "text/html; charset=utf-8");
   headers.set("Cache-Control", "public, max-age=0, must-revalidate");
+  headers.set("X-Robots-Tag", "noindex, nofollow, noarchive");
 
   const cleanRes = new Response(baseRes.body, {
     status: baseRes.status,
@@ -208,6 +221,11 @@ export const onRequestGet: PagesFunction = async (context) => {
     .on('meta[name="description"]', {
       element(el) {
         el.setAttribute("content", og.description);
+      },
+    })
+    .on('meta[name="robots"]', {
+      element(el) {
+        el.setAttribute("content", "noindex, nofollow, noarchive");
       },
     })
     .on('link[rel="canonical"]', {

@@ -42,6 +42,8 @@ export const icons = {
     svg(`<path d="m9 18 6-6-6-6"/>`, className),
   chevronUp: (className = "", size = 14) =>
     svg(`<path d="m18 15-6-6-6 6"/>`, className, { size }),
+  chevronDown: (className = "", size = 14) =>
+    svg(`<path d="m6 9 6 6 6-6"/>`, className, { size }),
   arrowLeft: (className = "", size = 18) =>
     svg(`<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>`, className, { size }),
   bookmark: (className = "", size = 16, filled = false) =>
@@ -67,10 +69,11 @@ export const icons = {
       `<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M3 7.5h4"/><path d="M3 12h18"/><path d="M3 16.5h4"/><path d="M17 3v18"/><path d="M17 7.5h4"/><path d="M17 16.5h4"/>`,
       className
     ),
-  tv: (className = "") =>
+  tv: (className = "", size?: number) =>
     svg(
       `<rect width="20" height="15" x="2" y="7" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/>`,
-      className
+      className,
+      size ? { size } : {}
     ),
   x: (className = "", size?: number, strokeWidth = 2) =>
     svg(`<path d="M18 6 6 18"/><path d="m6 6 12 12"/>`, className, {
@@ -136,6 +139,18 @@ export const icons = {
       className,
       { size, strokeWidth: 1.85 }
     ),
+  surround51: (className = "", size = 20) =>
+    svg(
+      `<rect width="20" height="15" x="2" y="4.5" rx="3"/><path d="M10.4 8.5H7.2v3.1h1.7a1.75 1.95 0 0 1 0 3.9H7"/><path d="M12.8 15.2v.05"/><path d="M15.1 9.8 16.7 8.5v7"/>`,
+      className,
+      { size, strokeWidth: 1.85 }
+    ),
+  surround71: (className = "", size = 20) =>
+    svg(
+      `<rect width="20" height="15" x="2" y="4.5" rx="3"/><path d="M7 8.5h3.5l-2.3 7"/><path d="M12.5 15.2v.05"/><path d="M14.9 9.8 16.5 8.5v7"/>`,
+      className,
+      { size, strokeWidth: 1.85 }
+    ),
   pause: (className = "", size = 18) =>
     svg(
       `<rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/>`,
@@ -174,4 +189,82 @@ export const icons = {
     ),
   check: (className = "", size = 14) =>
     svg(`<polyline points="20 6 9 17 4 12"/>`, className, { size }),
+  messageSquare: (className = "", size = 16) =>
+    svg(
+      `<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>`,
+      className,
+      { size }
+    ),
+  compass: (className = "", size = 16) =>
+    svg(
+      `<circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>`,
+      className,
+      { size }
+    ),
+  download: (className = "", size = 14) =>
+    svg(
+      `<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>`,
+      className,
+      { size }
+    ),
+  users: (className = "", size = 16) =>
+    svg(
+      `<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>`,
+      className,
+      { size }
+    ),
+  link: (className = "", size = 14) =>
+    svg(
+      `<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>`,
+      className,
+      { size }
+    ),
+  logOut: (className = "", size = 14) =>
+    svg(
+      `<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>`,
+      className,
+      { size }
+    ),
+  reactSmile: (className = "", size = 18) =>
+    svg(
+      `<circle cx="12" cy="12" r="9.5"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><circle cx="9" cy="9.5" r="0.7" fill="currentColor"/><circle cx="15" cy="9.5" r="0.7" fill="currentColor"/>`,
+      className,
+      { size, strokeWidth: 1.8 }
+    ),
+  reactLaugh: (className = "", size = 18) =>
+    svg(
+      `<circle cx="12" cy="12" r="9.5"/><path d="M7.5 13.5h9a4.5 4.5 0 0 1-9 0Z"/><path d="m7.5 9.8 2.2-1.2"/><path d="m16.5 9.8-2.2-1.2"/>`,
+      className,
+      { size, strokeWidth: 1.8 }
+    ),
+  reactFire: (className = "", size = 18) =>
+    svg(
+      `<path d="M12 2.5c2.2 3.1 6.5 6.2 6.5 11.1a6.5 6.5 0 0 1-13 0c0-2.6 1.2-4.6 2.6-6 .2 1.8 1 2.9 2 3.2C9.8 8.3 10.6 5.2 12 2.5Z"/>`,
+      className,
+      { size, strokeWidth: 1.8 }
+    ),
+  reactWow: (className = "", size = 18) =>
+    svg(
+      `<circle cx="12" cy="12" r="9.5"/><circle cx="9" cy="9.5" r="0.7" fill="currentColor"/><circle cx="15" cy="9.5" r="0.7" fill="currentColor"/><ellipse cx="12" cy="15.2" rx="2.1" ry="2.4"/>`,
+      className,
+      { size, strokeWidth: 1.8 }
+    ),
+  reactSad: (className = "", size = 18) =>
+    svg(
+      `<circle cx="12" cy="12" r="9.5"/><circle cx="9" cy="9.5" r="0.7" fill="currentColor"/><circle cx="15" cy="9.5" r="0.7" fill="currentColor"/><path d="M8.5 16c1-1.6 2.2-2.2 3.5-2.2s2.5.6 3.5 2.2"/><path d="M17.2 11.2c.6 1 .9 1.7.9 2.2a1 1 0 0 1-2 0c0-.5.4-1.2 1.1-2.2Z"/>`,
+      className,
+      { size, strokeWidth: 1.8 }
+    ),
+  reactAngry: (className = "", size = 18) =>
+    svg(
+      `<circle cx="12" cy="12" r="9.5"/><path d="m7.6 8.8 3 1.4"/><path d="m16.4 8.8-3 1.4"/><path d="M8.5 16c1-1.4 2.2-2 3.5-2s2.5.6 3.5 2"/>`,
+      className,
+      { size, strokeWidth: 1.8 }
+    ),
+  reactPoop: (className = "", size = 18) =>
+    svg(
+      `<path d="M12 4.5c.8 1.2 1 2.2.4 3.2 2 .1 3.3 1.3 3.1 3 2 .4 3.1 1.7 2.8 3.3 1.5.7 2.2 2 1.7 3.5-.5 1.3-1.8 2-3.4 2H7.4c-1.6 0-2.9-.7-3.4-2-.5-1.5.2-2.8 1.7-3.5-.3-1.6.8-2.9 2.8-3.3-.2-1.7 1.1-2.9 3.1-3-.6-1-.4-2 .4-3.2Z"/>`,
+      className,
+      { size, strokeWidth: 1.8 }
+    ),
 };

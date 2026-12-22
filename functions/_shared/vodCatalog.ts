@@ -1,4 +1,8 @@
-import type { PreparedTargetTitle, RawSiteBatch } from "../../src/server/tvboxService.js";
+import type {
+  PreparedTargetTitle,
+  RawSiteBatch,
+  TmdbSeasonMeta,
+} from "../../src/server/tvboxService.js";
 import type { VodSite } from "../../src/types.js";
 
 export interface CatalogPreparedStatementLike {
@@ -45,6 +49,7 @@ export async function queryCatalogForResolve(
     mediaType: "movie" | "tv";
     isAnimation?: boolean;
     hasMultipleSeasons?: boolean;
+    tmdbSeasons?: TmdbSeasonMeta[];
     targetYear?: string;
     originCountries?: string[];
     originalLanguage?: string;

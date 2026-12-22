@@ -1,5 +1,6 @@
 import { isLocalDevHost } from "../../_shared/apiGuard";
 import {
+  extractSyncGroupId,
   getSyncErrorStatus,
   handleCreateSyncCode,
   readSyncJsonBody,
@@ -17,6 +18,7 @@ export const onRequestPost: PagesFunction<SyncEnv> = async (context) => {
       );
     }
     const body = parsedBody.body;
+    const headerGroupId = extractSyncGroupId(context.request);
     const syncEnv: SyncEnv = {
       ...context.env,
       allowMemoryFallback: isLocalDevHost(url),
@@ -24,7 +26,8 @@ export const onRequestPost: PagesFunction<SyncEnv> = async (context) => {
     const result = await handleCreateSyncCode(
       syncEnv,
       body,
-      context.waitUntil?.bind(context)
+      context.waitUntil?.bind(context),
+      headerGroupId
     );
     return Response.json(result.body, {
       status: result.status,

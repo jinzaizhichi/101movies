@@ -1,14 +1,31 @@
 import "./polyfills";
 import "./index.css";
+import {
+  openBookmarkModal,
+  shouldShowBookmarkModal,
+  type BookmarkModalController,
+} from "./components/BookmarkModal";
+import {
+  mountWatchPartyTrigger,
+  openWatchPartyInviteModal,
+  showUnsupportedWatchPartyNotice,
+  showWatchPartyHandoffToast,
+  type WatchPartyTriggerHandle,
+} from "./components/WatchPartyUi";
 import { getLang, setLang, t, type I18nKey, type UiLang } from "./i18n";
 import { icons } from "./icons";
-import { initRouter, remountCurrentRoute } from "./router";
+import { initRouter, navigate, remountCurrentRoute } from "./router";
 import { pullSyncState } from "./sync";
 import {
   applyIndicatorPosition,
   kickIosStandaloneBlurFix,
   syncIosStandaloneViewport,
 } from "./utils";
+import {
+  captureInitialUrlParams,
+  isWatchPartySupported,
+  watchParty,
+} from "./watchParty";
 
 // Polyfill smooth-scroll options API on older Smart TV Chromium engines (WebOS / Tizen)
 if (typeof window !== "undefined") {
@@ -22,7 +39,7 @@ if (typeof window !== "undefined") {
     ) {
       try {
         if (typeof optionsOrX === "object" && optionsOrX !== null) {
-          origElScrollTo.call(this, optionsOrX);
+          (origElScrollTo as (options?: ScrollToOptions) => void).call(this, optionsOrX);
         } else {
           origElScrollTo.call(this, optionsOrX as number, y as number);
         }
@@ -101,7 +118,10 @@ function getSpatialCandidates(): HTMLElement[] {
   // Scope focus traversal when a modal, episode popover, or speed menu overlay is active
   const scope: ParentNode =
     document.querySelector(".modal-backdrop") ||
+    document.querySelector(".wp-popover:not([hidden])") ||
     document.querySelector(".episodes-popover") ||
+    document.querySelector(".now-playing-popover:not([hidden])") ||
+    document.querySelector(".pctrl-react-menu:not([hidden])") ||
     document.querySelector(".pctrl-menu:not([hidden])") ||
     document;
 
@@ -220,22 +240,6 @@ function attachSpatialNavigation() {
 
     const active = document.activeElement as HTMLElement | null;
 
-    // Handle Tizen TV Remote Return / Back button on player page when overlays are closed
-    if (e.keyCode === 10009 || e.key === "XF86Back") {
-      if (
-        !document.querySelector(".modal-backdrop") &&
-        !document.querySelector(".episodes-popover") &&
-        window.location.pathname.startsWith("/player/")
-      ) {
-        const backBtn = document.querySelector<HTMLElement>(".back-btn");
-        if (backBtn) {
-          e.preventDefault();
-          backBtn.click();
-          return;
-        }
-      }
-    }
-
     // Do not hijack video shortcuts when focused inside active player or fullscreen
     if (
       document.fullscreenElement ||
@@ -267,7 +271,9 @@ function attachSpatialNavigation() {
     if (
       (dir === "left" || dir === "right") &&
       (!active || active === document.body) &&
-      !document.querySelector(".modal-backdrop, .episodes-popover") &&
+      !document.querySelector(
+        ".modal-backdrop, .wp-popover:not([hidden]), .episodes-popover, .now-playing-popover:not([hidden])"
+      ) &&
       document.querySelector(".player-video-wrap video")
     ) {
       return;
@@ -290,9 +296,11 @@ function attachSpatialNavigation() {
 
     if (!active || active === document.body || !candidates.includes(active)) {
       e.preventDefault();
+      const navActive = document.querySelector<HTMLElement>(".bottom-nav-link.is-active");
+      const firstCard = document.querySelector<HTMLElement>(".media-card");
       const initial =
-        document.querySelector<HTMLElement>(".bottom-nav-link.is-active") ||
-        document.querySelector<HTMLElement>(".media-card") ||
+        (navActive && candidates.includes(navActive) ? navActive : null) ||
+        (firstCard && candidates.includes(firstCard) ? firstCard : null) ||
         candidates[0];
       initial?.focus({ preventScroll: true });
       return;
@@ -327,7 +335,7 @@ function getCurrentBundlePath(): string | null {
 }
 
 async function checkForNewBundle(currentPath: string): Promise<void> {
-  if (currentPath.startsWith("/player/")) return;
+  if (currentPath.startsWith("/player/") || watchParty.isActive()) return;
   if (typeof navigator !== "undefined" && navigator.onLine === false) return;
   const current = getCurrentBundlePath();
   if (!current) return;
@@ -349,6 +357,15 @@ async function checkForNewBundle(currentPath: string): Promise<void> {
 function bootstrap() {
   const rootEl = document.getElementById("root");
   if (!rootEl) return;
+
+  // Capture & strip ?party= BEFORE initRouter() writes last_browse_path
+  const initParty = captureInitialUrlParams();
+  watchParty.setNavigator(navigate);
+  watchParty.subscribe((snap, event) => {
+    if ((event === "role-change" || event === "host-handoff") && snap.handoffNotice) {
+      showWatchPartyHandoffToast(snap.handoffNotice);
+    }
+  });
 
   syncIosStandaloneViewport();
 
@@ -402,6 +419,8 @@ function bootstrap() {
   let currentPath = window.location.pathname || "/";
   let navInitialized = false;
   let dragSuppressUntil = 0;
+  let bookmarkModalTimer: ReturnType<typeof setTimeout> | null = null;
+  let activeBookmarkModal: BookmarkModalController | null = null;
   const langBtns = new Map<UiLang, HTMLButtonElement>();
 
   const applyLanguage = (nextLang: UiLang) => {
@@ -475,7 +494,16 @@ function bootstrap() {
     { passive: true }
   );
 
-  bottomNavWrap.append(bottomNav, langToggle);
+  const wpSupported = isWatchPartySupported();
+  const browseWp: WatchPartyTriggerHandle | null = wpSupported
+    ? mountWatchPartyTrigger({ variant: "browse" })
+    : null;
+
+  if (browseWp) {
+    bottomNavWrap.append(browseWp.wrap, bottomNav, langToggle);
+  } else {
+    bottomNavWrap.append(bottomNav, langToggle);
+  }
   shell.append(bottomNavWrap, mainStage);
   rootEl.replaceChildren(shell);
 
@@ -494,6 +522,8 @@ function bootstrap() {
     const navTabGap = isMobileNav ? 4 : 8;
     const navTabWidth = isMobileNav
       ? Math.max(54, Math.min(72, Math.floor((window.innerWidth - 42) / navTabCount)))
+      : browseWp
+      ? Math.max(68, Math.min(132, Math.floor((window.innerWidth - 270) / navTabCount)))
       : Math.max(76, Math.min(132, Math.floor((window.innerWidth - 190) / navTabCount)));
 
     bottomNav.setAttribute("aria-label", t("nav.aria"));
@@ -555,7 +585,17 @@ function bootstrap() {
 
   initRouter(mainStage, (pathname) => {
     currentPath = pathname;
+    browseWp?.closePopover();
+    watchParty.onRouteChanged(pathname);
+    if (bookmarkModalTimer !== null) {
+      clearTimeout(bookmarkModalTimer);
+      bookmarkModalTimer = null;
+    }
     if (pathname.startsWith("/player/")) {
+      if (activeBookmarkModal) {
+        activeBookmarkModal.destroy();
+        activeBookmarkModal = null;
+      }
       const active = document.activeElement;
       if (
         active instanceof HTMLInputElement ||
@@ -565,6 +605,26 @@ function bootstrap() {
       }
       window.scrollTo(0, 0);
       setTimeout(handleViewportSync, 300);
+    } else if (
+      !activeBookmarkModal &&
+      !watchParty.isActiveOrInviteOpen() &&
+      shouldShowBookmarkModal(pathname)
+    ) {
+      bookmarkModalTimer = setTimeout(() => {
+        bookmarkModalTimer = null;
+        if (
+          currentPath.startsWith("/player/") ||
+          activeBookmarkModal ||
+          watchParty.isActiveOrInviteOpen() ||
+          document.querySelector(".modal-backdrop") ||
+          !shouldShowBookmarkModal(currentPath)
+        ) {
+          return;
+        }
+        activeBookmarkModal = openBookmarkModal(() => {
+          activeBookmarkModal = null;
+        });
+      }, 500);
     }
     updateBottomNav(navInitialized);
     navInitialized = true;
@@ -574,6 +634,16 @@ function bootstrap() {
       void pullSyncState();
     }
   });
+
+  if (wpSupported) {
+    if (initParty.inviteCode) {
+      openWatchPartyInviteModal(initParty.inviteCode);
+    } else {
+      watchParty.maybeAutoRejoinFromSession();
+    }
+  } else if (initParty.unsupportedInvite) {
+    showUnsupportedWatchPartyNotice();
+  }
 }
 
 bootstrap();

@@ -36,6 +36,36 @@ export function applyIndicatorPosition(
   }
 }
 
+const DESKTOP_UNSUPPORTED_UA_RE =
+  /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|Tablet|Silk|Kindle|Tizen|Web0S|WebOS|SmartTV|SMART-TV|BRAVIA|AFT|FireTV|Roku|Viera|NetCast|HbbTV|AppleTV|Xbox|PlayStation|Nintendo|CrKey/i;
+
+export function isDesktopPointerEnvironment(): boolean {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return false;
+  }
+  if (
+    !("AbortController" in window) ||
+    !("Promise" in window) ||
+    document.documentElement.classList.contains("no-focus-visible")
+  ) {
+    return false;
+  }
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
+  if (DESKTOP_UNSUPPORTED_UA_RE.test(ua)) {
+    return false;
+  }
+  if (typeof window.matchMedia === "function") {
+    const fineHover = window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+    const coarsePointer = window.matchMedia("(pointer: coarse)").matches;
+    if (!fineHover || coarsePointer) {
+      return false;
+    }
+  } else if (typeof navigator !== "undefined" && navigator.maxTouchPoints > 0) {
+    return false;
+  }
+  return true;
+}
+
 export function escapeHtml(str: string): string {
   return String(str)
     .replace(/&/g, "&amp;")
@@ -964,4 +994,37 @@ export function createPillTrack(opts: {
     },
     scrollByDirection,
   };
+}
+
+function fallbackExecCopy(text: string): boolean {
+  if (typeof document === "undefined") return false;
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    ta.style.left = "-9999px";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+}
+
+export function copyTextWithFallback(text: string): Promise<boolean> {
+  if (
+    typeof navigator !== "undefined" &&
+    navigator.clipboard &&
+    typeof navigator.clipboard.writeText === "function"
+  ) {
+    return navigator.clipboard
+      .writeText(text)
+      .then(() => true)
+      .catch(() => fallbackExecCopy(text));
+  }
+  return Promise.resolve(fallbackExecCopy(text));
 }

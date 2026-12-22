@@ -3,8 +3,8 @@ import {
   buildVodProxyUrl,
   getBackupVodProxyUrl,
   isBackupApiActive,
-  signVodProxyUrl,
 } from "../api";
+import { onLangChange, t } from "../i18n";
 import { stripM3u8Ads } from "../m3u8Filter";
 import type { DanmakuTuple } from "../types";
 import {
@@ -16,6 +16,20 @@ import {
   createPlayerControls,
   PlayerControlsController,
 } from "./PlayerControls";
+import {
+  createSeekPreview,
+  isDesktopSeekPreviewSupported,
+  SeekPreviewController,
+} from "./SeekPreview";
+import {
+  createSurroundUpmixer,
+  readSurroundPreference,
+  SurroundUpmixerController,
+} from "./SurroundUpmixer";
+import {
+  createTsPtsAdDetector,
+  TsPtsAdDetectorController,
+} from "./TsPtsAdDetector";
 import {
   createVideoUpscaler,
   isDesktopUpscaleSupported,
@@ -109,6 +123,8 @@ function createAdFilterPlaylistLoader(HlsCtor: typeof HlsType): any {
 
   function AdFilterPlaylistLoader(this: any, config: any) {
     this._inner = new BaseLoader(config);
+    this._aborted = false;
+    this._destroyed = false;
   }
 
   Object.defineProperty(AdFilterPlaylistLoader.prototype, "context", {
@@ -140,6 +156,7 @@ function createAdFilterPlaylistLoader(HlsCtor: typeof HlsType): any {
     callbacks: any
   ) {
     const inner = this._inner;
+    this._aborted = false;
     const isPlaylist =
       context && (context.type === "level" || context.type === "manifest");
 
@@ -183,12 +200,17 @@ function createAdFilterPlaylistLoader(HlsCtor: typeof HlsType): any {
   };
 
   AdFilterPlaylistLoader.prototype.abort = function (this: any) {
+    if (this._aborted || this._destroyed) return;
+    this._aborted = true;
     if (this._inner && typeof this._inner.abort === "function") {
       this._inner.abort();
     }
   };
 
   AdFilterPlaylistLoader.prototype.destroy = function (this: any) {
+    if (this._destroyed) return;
+    this._destroyed = true;
+    this._aborted = true;
     if (this._inner && typeof this._inner.destroy === "function") {
       this._inner.destroy();
     }
@@ -212,6 +234,126 @@ function createAdFilterPlaylistLoader(HlsCtor: typeof HlsType): any {
   };
 
   return AdFilterPlaylistLoader;
+}
+
+/**
+ * Wraps Hls.js's built-in fragment loader via ES5-safe composition so main
+ * fragment bytes are captured before enableWorker: true transfers and detaches
+ * the ArrayBuffer to the transmuxer worker.
+ */
+function createMainFragCaptureLoader(
+  HlsCtor: typeof HlsType,
+  onFragPayload: (frag: any, payload: ArrayBuffer) => void
+): any {
+  const BaseLoader =
+    (HlsCtor as any)?.DefaultConfig?.fLoader ||
+    (HlsCtor as any)?.DefaultConfig?.loader;
+  if (typeof BaseLoader !== "function") {
+    return undefined;
+  }
+
+  function MainFragCaptureLoader(this: any, config: any) {
+    this._inner = new BaseLoader(config);
+    this._aborted = false;
+    this._destroyed = false;
+  }
+
+  Object.defineProperty(MainFragCaptureLoader.prototype, "context", {
+    get: function (this: any) {
+      return this._inner ? this._inner.context : null;
+    },
+    set: function (this: any, val: any) {
+      if (this._inner) {
+        this._inner.context = val;
+      }
+    },
+  });
+
+  Object.defineProperty(MainFragCaptureLoader.prototype, "stats", {
+    get: function (this: any) {
+      return this._inner ? this._inner.stats : null;
+    },
+    set: function (this: any, val: any) {
+      if (this._inner) {
+        this._inner.stats = val;
+      }
+    },
+  });
+
+  MainFragCaptureLoader.prototype.load = function (
+    this: any,
+    context: any,
+    config: any,
+    callbacks: any
+  ) {
+    const inner = this._inner;
+    this._aborted = false;
+    const hasFrag = Boolean(context && context.frag);
+    const wrappedCallbacks =
+      hasFrag && callbacks && typeof callbacks.onSuccess === "function"
+        ? Object.assign({}, callbacks, {
+            onSuccess: (
+              response: any,
+              stats: any,
+              ctx: any,
+              networkDetails: any
+            ) => {
+              const frag = (ctx && ctx.frag) || context.frag;
+              const data = response && response.data;
+              if (
+                frag &&
+                data instanceof ArrayBuffer &&
+                data.byteLength > 0
+              ) {
+                try {
+                  onFragPayload(frag, data);
+                } catch {
+                  // Never disrupt main fragment loading
+                }
+              }
+              callbacks.onSuccess(response, stats, ctx, networkDetails);
+            },
+          })
+        : callbacks;
+
+    return inner.load(context, config, wrappedCallbacks);
+  };
+
+  MainFragCaptureLoader.prototype.abort = function (this: any) {
+    if (this._aborted || this._destroyed) return;
+    this._aborted = true;
+    if (this._inner && typeof this._inner.abort === "function") {
+      this._inner.abort();
+    }
+  };
+
+  MainFragCaptureLoader.prototype.destroy = function (this: any) {
+    if (this._destroyed) return;
+    this._destroyed = true;
+    this._aborted = true;
+    if (this._inner && typeof this._inner.destroy === "function") {
+      this._inner.destroy();
+    }
+  };
+
+  MainFragCaptureLoader.prototype.getCacheAge = function (this: any) {
+    if (this._inner && typeof this._inner.getCacheAge === "function") {
+      return this._inner.getCacheAge();
+    }
+    return null;
+  };
+
+  MainFragCaptureLoader.prototype.getResponseHeader = function (
+    this: any,
+    name: string
+  ) {
+    if (this._inner && typeof this._inner.getResponseHeader === "function") {
+      return this._inner.getResponseHeader(name);
+    }
+    return null;
+  };
+
+  return MainFragCaptureLoader;
 }
 
 /**
@@ -249,6 +391,7 @@ export function preloadHlsLibrary(): Promise<typeof HlsType | null> {
 
 export interface HlsPlayerOptions {
   src: string;
+  proxyAuth?: string;
   initialTime?: number;
   isAnimation?: boolean;
   danmakuEnabled?: boolean;
@@ -259,17 +402,38 @@ export interface HlsPlayerOptions {
   onTimeUpdate?: (currentTime: number, duration: number) => void;
   onPersistProgress?: (currentTime: number, duration: number) => void;
   onEnded?: () => void;
-  onError?: () => void;
+  onError?: (info?: { established?: boolean }) => void;
   onQualityDetected?: (quality: string) => void;
+  hasNextEpisode?: () => boolean;
+  onNextEpisode?: () => void;
+  isGuestLocked?: () => boolean;
+  getDisplayPlaybackRate?: () => number;
+  initialPaused?: boolean;
+  isProgrammaticSeek?: () => boolean;
+  onAutoplayBlocked?: (needsManualPlay: boolean) => void;
+  onUserVolumeInteraction?: () => void;
+  isWatchPartyActive?: () => boolean;
+  onSendReaction?: (id: number) => void;
 }
 
 export interface HlsPlayerController {
   destroy: () => void;
   getVideoElement: () => HTMLVideoElement;
+  getEffectivePlaybackTime: () => number;
+  setAutoplayMutedGuard: (active: boolean) => void;
+  clearAutoplayMutedAndUnmute: () => void;
+  setGuestAutoplayBanner: (
+    mode: "none" | "unmute" | "sync-unmute",
+    onClick?: () => void
+  ) => void;
+  setSyncHoldBanner: (active: boolean) => void;
+  spawnReaction: (id: number) => void;
+  exitFullscreenIfActive: () => void;
   toggleUpscale: () => void;
   setUpscaleAnimation: (isAnimation: boolean) => void;
   setDanmakuEnabled: (enabled: boolean) => void;
   setDanmakuComments: (comments: DanmakuTuple[]) => void;
+  syncControls: () => void;
 }
 
 export function createHlsPlayer(
@@ -304,11 +468,16 @@ export function createHlsPlayer(
 
   let upscaler: VideoUpscalerController | null = null;
   let danmaku: DanmakuOverlayController | null = null;
+  let seekPreview: SeekPreviewController | null = null;
+  let ptsAdDetector: TsPtsAdDetectorController | null = null;
+  let surround: SurroundUpmixerController | null = null;
   let controls: PlayerControlsController | null = null;
   const desktopDanmaku = isDesktopDanmakuSupported();
   const desktopUpscale = isDesktopUpscaleSupported();
+  const desktopSeekPreview = isDesktopSeekPreviewSupported();
   let danmakuActive = Boolean(options.danmakuEnabled);
   let isUpscaleMode = desktopUpscale ? readUpscalePreference() : false;
+  let resumeUpscaleAfterPip = false;
   let isContainerFullscreen = false;
   let exitingAllFullscreen = false;
 
@@ -317,6 +486,19 @@ export function createHlsPlayer(
   let playbackGen = 0;
   let pendingSeek = options.initialTime ?? 0;
   let initialSeekApplied = false;
+  let autoplayMutedGuard = false;
+  let guestAutoplayBannerEl: HTMLButtonElement | null = null;
+  let guestAutoplayBannerMode: "none" | "unmute" | "sync-unmute" = "none";
+  let syncHoldBannerEl: HTMLDivElement | null = null;
+  let reactLayerEl: HTMLDivElement | null = null;
+  let reactNextLane = 0;
+  let playbackEstablished = false;
+  let watchedProgressSec = 0;
+  let lastTrackedTime = -1;
+  let continuousPlayStartMs = 0;
+  let networkErrorRetries = 0;
+  let mediaErrorRetries = 0;
+  let networkRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
   const normalizedSrc = normalizeStreamUrl(options.src);
   const allowProxyFallback = options.allowProxyFallback !== false;
@@ -342,15 +524,19 @@ export function createHlsPlayer(
 
   const getEffectiveSrc = () => {
     if (useBackupProxy) {
-      const backupUrl = getBackupVodProxyUrl(normalizedSrc, "manifest");
+      const backupUrl = getBackupVodProxyUrl(
+        normalizedSrc,
+        "manifest",
+        options.proxyAuth
+      );
       if (backupUrl) return backupUrl;
     }
     if ((useManifestProxy || useHttpManifestProxy) && !isMp4) {
-      return buildVodProxyUrl(normalizedSrc, "manifest");
+      return buildVodProxyUrl(normalizedSrc, "manifest", options.proxyAuth);
     }
     if (isHttpOnHttps) {
       return allowProxyFallback && !isMp4
-        ? buildVodProxyUrl(normalizedSrc, "manifest")
+        ? buildVodProxyUrl(normalizedSrc, "manifest", options.proxyAuth)
         : normalizedSrc.replace(/^http:\/\//i, "https://");
     }
     return normalizedSrc;
@@ -417,6 +603,20 @@ export function createHlsPlayer(
     controls?.syncState();
   };
 
+  const suspendUpscaleForPip = () => {
+    if (!isUpscaleMode) return;
+    resumeUpscaleAfterPip = true;
+    disableUpscale();
+  };
+
+  const restoreUpscaleAfterPip = () => {
+    if (destroyed || !resumeUpscaleAfterPip || !upscaler || isPipActive()) return;
+    resumeUpscaleAfterPip = false;
+    isUpscaleMode = true;
+    upscaler.setEnabled(true);
+    controls?.syncState();
+  };
+
   const toggleNormalFullscreen = () => {
     const fsEl = getFullscreenElement();
     if (fsEl) {
@@ -459,8 +659,13 @@ export function createHlsPlayer(
         typeof video.requestPictureInPicture === "function"
     );
 
-  const isPipSupported = (): boolean =>
-    isWebkitPipSupported() || isStandardPipSupported();
+  const isPipSupported = (): boolean => {
+    const v = video as any;
+    if (typeof v.webkitSupportsPresentationMode === "function") {
+      return isWebkitPipSupported();
+    }
+    return isStandardPipSupported();
+  };
 
   const isPipActive = (): boolean =>
     document.pictureInPictureElement === video ||
@@ -494,7 +699,7 @@ export function createHlsPlayer(
         if (v.webkitPresentationMode === "picture-in-picture") {
           v.webkitSetPresentationMode("inline");
         } else {
-          if (isUpscaleMode) disableUpscale();
+          if (isUpscaleMode) suspendUpscaleForPip();
           if (video.paused && video.readyState >= 1) {
             video.play().catch(() => {});
           }
@@ -503,25 +708,29 @@ export function createHlsPlayer(
         controls?.syncState();
         return;
       } catch {
+        restoreUpscaleAfterPip();
         // Fall through to standard PiP API
       }
     }
-    if (isStandardPipSupported()) {
+    if (typeof v.webkitSupportsPresentationMode !== "function" && isStandardPipSupported()) {
       if (document.pictureInPictureElement === video) {
         document.exitPictureInPicture?.().catch(() => {});
       } else {
-        if (isUpscaleMode) disableUpscale();
+        if (isUpscaleMode) suspendUpscaleForPip();
         const fsEl = getFullscreenElement();
         if (fsEl === container) {
           exitCurrentFullscreen();
         }
-        video.requestPictureInPicture().catch(() => {});
+        video.requestPictureInPicture().catch(() => {
+          restoreUpscaleAfterPip();
+        });
       }
     }
   };
 
   const toggleUpscale = () => {
-    if (destroyed || !upscaler) return;
+    if (destroyed || !upscaler || isPipActive()) return;
+    resumeUpscaleAfterPip = false;
     if (isUpscaleMode) {
       writeUpscalePreference(false);
       disableUpscale();
@@ -564,7 +773,7 @@ export function createHlsPlayer(
           triedDirectCors = true;
           pendingSeek = video.currentTime || pendingSeek;
           video.crossOrigin = "anonymous";
-          void startPlayback();
+          void startPlayback(playbackEstablished);
           return;
         }
         disableUpscale();
@@ -579,6 +788,33 @@ export function createHlsPlayer(
     });
   }
 
+  if (desktopSeekPreview) {
+    seekPreview = createSeekPreview({
+      mainVideo: video,
+      getHls: () => hls,
+      isUpscaleActive: () => isUpscaleMode,
+      onStateChange: (state) => {
+        controls?.setSeekPreviewState(state);
+      },
+    });
+  }
+
+  ptsAdDetector = createTsPtsAdDetector({
+    video,
+    getHls: () => hls,
+    isInitialSeekPending: () => pendingSeek > 0 && !initialSeekApplied,
+    isDisabled: options.isGuestLocked,
+  });
+
+  surround = createSurroundUpmixer({
+    video,
+    isMseActive: () => !isMp4 && hls !== null,
+    initialEnabled: readSurroundPreference(),
+    onStateChange: () => {
+      controls?.syncState();
+    },
+  });
+
   controls = createPlayerControls({
     container,
     video,
@@ -586,6 +822,11 @@ export function createHlsPlayer(
     canUpscale: Boolean(upscaler),
     isUpscaleActive: () => isUpscaleMode,
     onToggleUpscale: toggleUpscale,
+    getSurroundChannels: () => surround?.getTargetChannels() || 0,
+    isSurroundActive: () => Boolean(surround?.isEnabled()),
+    onToggleSurround: () => {
+      surround?.toggle();
+    },
     isDanmakuAllowed: () =>
       options.isDanmakuAllowed ? options.isDanmakuAllowed() : desktopDanmaku,
     isDanmakuActive: () => danmakuActive,
@@ -598,6 +839,19 @@ export function createHlsPlayer(
         getFullscreenElement() || (video as any).webkitDisplayingFullscreen
       ),
     onToggleFullscreen: toggleNormalFullscreen,
+    hasNextEpisode: options.hasNextEpisode,
+    onNextEpisode: options.onNextEpisode,
+    isSeekPreviewAvailable: () => Boolean(seekPreview?.isAvailable()),
+    onSeekPreviewHover: (timeSec) => {
+      seekPreview?.requestPreview(timeSec);
+    },
+    onSeekPreviewCancel: () => {
+      seekPreview?.cancel();
+    },
+    isGuestLocked: options.isGuestLocked,
+    getDisplayPlaybackRate: options.getDisplayPlaybackRate,
+    isWatchPartyActive: options.isWatchPartyActive,
+    onSendReaction: options.onSendReaction,
   });
 
   const applyInitialSeekAndPlay = () => {
@@ -610,7 +864,34 @@ export function createHlsPlayer(
         } catch {}
       }
     }
-    video.play().catch(() => {});
+    if (options.initialPaused) {
+      try {
+        video.pause();
+      } catch {}
+      return;
+    }
+    const p = video.play();
+    if (p && typeof p.catch === "function") {
+      p.catch((err: any) => {
+        if (destroyed || String(err?.name || "") === "AbortError") return;
+        if (options.isGuestLocked?.()) {
+          autoplayMutedGuard = true;
+          try {
+            video.muted = true;
+          } catch {}
+          const mp = video.play();
+          if (mp && typeof mp.then === "function") {
+            mp.then(() => {
+              if (!destroyed) options.onAutoplayBlocked?.(false);
+            }).catch(() => {
+              if (!destroyed) options.onAutoplayBlocked?.(true);
+            });
+          } else {
+            options.onAutoplayBlocked?.(false);
+          }
+        }
+      });
+    }
   };
 
   const checkResolution = (w: number, h: number) => {
@@ -628,10 +909,34 @@ export function createHlsPlayer(
 
   video.addEventListener("loadedmetadata", handleVideoDims, { signal });
   video.addEventListener("resize", handleVideoDims, { signal });
+  onLangChange(() => {
+    if (destroyed) return;
+    if (guestAutoplayBannerEl && guestAutoplayBannerMode !== "none") {
+      const inner = guestAutoplayBannerEl.firstElementChild as HTMLElement | null;
+      if (inner) {
+        inner.textContent =
+          guestAutoplayBannerMode === "sync-unmute"
+            ? t("wp.clickToSyncUnmute")
+            : t("wp.clickToUnmute");
+      }
+    }
+    if (syncHoldBannerEl) {
+      const txt = syncHoldBannerEl.querySelector(".wp-sync-text");
+      if (txt) txt.textContent = t("wp.syncing");
+    }
+  }, signal);
   video.addEventListener(
     "volumechange",
     () => {
       if (!destroyed) {
+        if (autoplayMutedGuard) {
+          if (!video.muted) {
+            autoplayMutedGuard = false;
+            options.onUserVolumeInteraction?.();
+            saveVolumeState(video.volume, video.muted);
+          }
+          return;
+        }
         saveVolumeState(video.volume, video.muted);
       }
     },
@@ -649,17 +954,92 @@ export function createHlsPlayer(
   video.addEventListener(
     "timeupdate",
     () => {
+      ptsAdDetector?.onTimeUpdate();
       if (video.currentTime > 0) {
         if (
           initialSeekApplied &&
           pendingSeek > 0 &&
-          (Math.abs(video.currentTime - pendingSeek) <= 5 ||
-            video.currentTime > 1)
+          Math.abs(video.currentTime - pendingSeek) <= 5
         ) {
           pendingSeek = 0;
         }
-        options.onTimeUpdate?.(video.currentTime, video.duration || 0);
+        if (!video.paused && !video.seeking && video.readyState >= 3) {
+          if (lastTrackedTime >= 0) {
+            const dt = video.currentTime - lastTrackedTime;
+            if (dt > 0 && dt < 2.5) {
+              watchedProgressSec += dt;
+            }
+          }
+          lastTrackedTime = video.currentTime;
+          if (!playbackEstablished && watchedProgressSec >= 4) {
+            playbackEstablished = true;
+          }
+          if (continuousPlayStartMs === 0) {
+            continuousPlayStartMs = Date.now();
+          } else if (Date.now() - continuousPlayStartMs >= 30_000) {
+            networkErrorRetries = 0;
+            mediaErrorRetries = 0;
+            continuousPlayStartMs = Date.now();
+          }
+        }
+        const awaitingInitialSeek =
+          pendingSeek > 0 &&
+          (!initialSeekApplied || Math.abs(video.currentTime - pendingSeek) > 5);
+        if (!video.seeking && !awaitingInitialSeek) {
+          options.onTimeUpdate?.(video.currentTime, video.duration || 0);
+        }
       }
+    },
+    { signal }
+  );
+  const resetTrackingSegment = () => {
+    lastTrackedTime = -1;
+    continuousPlayStartMs = 0;
+  };
+  video.addEventListener(
+    "pause",
+    () => {
+      resetTrackingSegment();
+      ptsAdDetector?.onPlaybackStateChange();
+    },
+    { signal }
+  );
+  video.addEventListener(
+    "waiting",
+    () => {
+      resetTrackingSegment();
+      ptsAdDetector?.onPlaybackStateChange();
+    },
+    { signal }
+  );
+  video.addEventListener(
+    "seeking",
+    () => {
+      resetTrackingSegment();
+      ptsAdDetector?.onSeek();
+      ptsAdDetector?.onPlaybackStateChange();
+    },
+    { signal }
+  );
+  video.addEventListener(
+    "stalled",
+    () => {
+      resetTrackingSegment();
+      ptsAdDetector?.onPlaybackStateChange();
+    },
+    { signal }
+  );
+  video.addEventListener(
+    "play",
+    () => {
+      ptsAdDetector?.onPlaybackStateChange();
+    },
+    { signal }
+  );
+  video.addEventListener(
+    "ratechange",
+    () => {
+      ptsAdDetector?.onPlaybackStateChange();
     },
     { signal }
   );
@@ -672,7 +1052,7 @@ export function createHlsPlayer(
         video.removeAttribute("crossorigin");
         video.crossOrigin = null;
         disableUpscale();
-        void startPlayback();
+        void startPlayback(playbackEstablished);
         return;
       }
       const currentPlayingSrc = video.currentSrc || video.src || "";
@@ -690,29 +1070,40 @@ export function createHlsPlayer(
         useDirectNativeHls = true;
         useManifestProxy = false;
         useBackupManifest = false;
-        void startPlayback();
+        void startPlayback(playbackEstablished);
       } else if (
         !triedBackupManifest &&
         !isBackupApiActive() &&
+        !isHttpOnHttps &&
         !isMp4 &&
         !alreadyProxied &&
         video.canPlayType("application/vnd.apple.mpegurl") &&
-        getBackupVodProxyUrl(normalizedSrc)
+        getBackupVodProxyUrl(normalizedSrc, "manifest", options.proxyAuth)
       ) {
         triedBackupManifest = true;
         pendingSeek = video.currentTime || pendingSeek;
         useBackupManifest = true;
         useDirectNativeHls = false;
         useManifestProxy = false;
-        void startPlayback();
+        void startPlayback(playbackEstablished);
       } else {
-        options.onError?.();
+        options.onError?.({ established: playbackEstablished });
       }
     },
     { signal }
   );
 
+  const clearNetworkRetryTimer = () => {
+    if (networkRetryTimer !== null) {
+      clearTimeout(networkRetryTimer);
+      networkRetryTimer = null;
+    }
+  };
+
   const destroyHlsInstance = () => {
+    clearNetworkRetryTimer();
+    ptsAdDetector?.reset();
+    seekPreview?.reset();
     if (hls) {
       try {
         hls.stopLoad();
@@ -727,19 +1118,25 @@ export function createHlsPlayer(
     }
   };
 
-  const startPlayback = async () => {
+  const startPlayback = async (preserveEstablished = false) => {
     if (destroyed || !normalizedSrc) return;
     const gen = ++playbackGen;
     initialSeekApplied = false;
+    if (!preserveEstablished) {
+      playbackEstablished = false;
+      watchedProgressSec = 0;
+    }
+    lastTrackedTime = -1;
+    continuousPlayStartMs = 0;
+    networkErrorRetries = 0;
+    mediaErrorRetries = 0;
     destroyHlsInstance();
     const effectiveSrc = getEffectiveSrc();
 
     if (isMp4) {
-      const resolvedSrc = effectiveSrc.includes("/api/vod/proxy")
-        ? await signVodProxyUrl(effectiveSrc, signal)
-        : effectiveSrc;
+      surround?.onPlaybackSourceChanged();
       if (destroyed || gen !== playbackGen) return;
-      video.src = resolvedSrc;
+      video.src = effectiveSrc;
       if (typeof video.load === "function") {
         video.load();
       }
@@ -761,8 +1158,12 @@ export function createHlsPlayer(
     if (destroyed || gen !== playbackGen) return;
 
     if (Hls && Hls.isSupported()) {
-      let mediaErrorRetries = 0;
       const pLoader = createAdFilterPlaylistLoader(Hls);
+      const fLoader = createMainFragCaptureLoader(Hls, (frag, payload) => {
+        if (destroyed || gen !== playbackGen) return;
+        ptsAdDetector?.onFragPayload(frag, payload);
+        seekPreview?.onMainFragLoaded(frag, payload);
+      });
       // NOTE: DO NOT raise buffer limits; capped for low-RAM Smart TVs (Samsung Tizen 4.0) to avoid OOM crashes.
       hls = new Hls({
         enableWorker: true,
@@ -774,6 +1175,7 @@ export function createHlsPlayer(
         startFragPrefetch: true,
         testBandwidth: false,
         ...(pLoader ? { pLoader } : {}),
+        ...(fLoader ? { fLoader } : {}),
         manifestLoadPolicy: {
           default: {
             maxTimeToFirstByteMs: 8000,
@@ -810,6 +1212,25 @@ export function createHlsPlayer(
 
       hls.loadSource(effectiveSrc);
       hls.attachMedia(video);
+      surround?.onPlaybackSourceChanged();
+
+      hls.on(Hls.Events.FRAG_LOADED, (_, data) => {
+        if (destroyed || gen !== playbackGen) return;
+        if (data.payload instanceof ArrayBuffer && data.payload.byteLength > 0) {
+          ptsAdDetector?.onFragPayload(data.frag, data.payload);
+        }
+        seekPreview?.onMainFragLoaded(data.frag, data.payload);
+      });
+
+      hls.on(Hls.Events.INIT_PTS_FOUND, (_, data) => {
+        if (destroyed || gen !== playbackGen) return;
+        ptsAdDetector?.onInitPtsFound(data.frag, data.initPTS, data.timescale);
+      });
+
+      hls.on(Hls.Events.FRAG_BUFFERED, () => {
+        if (destroyed || gen !== playbackGen) return;
+        ptsAdDetector?.onFragBuffered();
+      });
 
       hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
         if (destroyed || gen !== playbackGen) return;
@@ -823,6 +1244,8 @@ export function createHlsPlayer(
 
       hls.on(Hls.Events.ERROR, (_, data) => {
         if (destroyed || gen !== playbackGen || !data.fatal) return;
+        continuousPlayStartMs = 0;
+        lastTrackedTime = -1;
         if (
           data.type === Hls.ErrorTypes.NETWORK_ERROR &&
           data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR &&
@@ -843,13 +1266,36 @@ export function createHlsPlayer(
           !useBackupProxy &&
           !triedBackupProxy &&
           !isBackupApiActive() &&
-          getBackupVodProxyUrl(normalizedSrc, "manifest")
+          getBackupVodProxyUrl(normalizedSrc, "manifest", options.proxyAuth)
         ) {
           pendingSeek = video.currentTime || pendingSeek;
           destroyHlsInstance();
           triedBackupProxy = true;
           useBackupProxy = true;
           void startPlayback();
+        } else if (
+          playbackEstablished &&
+          data.type === Hls.ErrorTypes.NETWORK_ERROR &&
+          (data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR ||
+            data.details === Hls.ErrorDetails.FRAG_LOAD_TIMEOUT ||
+            data.details === Hls.ErrorDetails.LEVEL_LOAD_ERROR ||
+            data.details === Hls.ErrorDetails.LEVEL_LOAD_TIMEOUT)
+        ) {
+          if (networkErrorRetries < 3) {
+            const delays = [800, 2000, 4000];
+            const delayMs = delays[networkErrorRetries] ?? 4000;
+            networkErrorRetries++;
+            clearNetworkRetryTimer();
+            networkRetryTimer = setTimeout(() => {
+              networkRetryTimer = null;
+              if (!destroyed && gen === playbackGen && hls) {
+                hls.startLoad();
+              }
+            }, delayMs);
+          } else {
+            destroyHlsInstance();
+            options.onError?.({ established: playbackEstablished });
+          }
         } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
           mediaErrorRetries++;
           if (mediaErrorRetries === 1) {
@@ -861,30 +1307,32 @@ export function createHlsPlayer(
             hls?.recoverMediaError();
           } else {
             destroyHlsInstance();
-            options.onError?.();
+            options.onError?.({ established: playbackEstablished });
           }
         } else {
           destroyHlsInstance();
-          options.onError?.();
+          options.onError?.({ established: playbackEstablished });
         }
       });
     } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
+      if (isHttpOnHttps && !alreadyProxied) {
+        options.onError?.({ established: playbackEstablished });
+        return;
+      }
+      surround?.onPlaybackSourceChanged();
       const backupManifestUrl = useBackupManifest
-        ? getBackupVodProxyUrl(normalizedSrc)
+        ? getBackupVodProxyUrl(normalizedSrc, "manifest", options.proxyAuth)
         : null;
       if (useDirectNativeHls) {
         triedDirectNative = true;
       }
-      const rawNativeSrc = useDirectNativeHls
+      const resolvedNativeSrc = useDirectNativeHls
         ? normalizedSrc
         : backupManifestUrl
         ? backupManifestUrl
         : useManifestProxy || alreadyProxied
         ? effectiveSrc
-        : buildVodProxyUrl(normalizedSrc, "manifest");
-      const resolvedNativeSrc = rawNativeSrc.includes("/api/vod/proxy")
-        ? await signVodProxyUrl(rawNativeSrc, signal)
-        : rawNativeSrc;
+        : buildVodProxyUrl(normalizedSrc, "manifest", options.proxyAuth);
       if (destroyed || gen !== playbackGen) return;
       video.src = resolvedNativeSrc;
       if (typeof video.load === "function") {
@@ -900,7 +1348,7 @@ export function createHlsPlayer(
         { once: true, signal }
       );
     } else {
-      options.onError?.();
+      options.onError?.({ established: playbackEstablished });
     }
   };
 
@@ -908,7 +1356,7 @@ export function createHlsPlayer(
     "enterpictureinpicture",
     () => {
       if (isUpscaleMode) {
-        disableUpscale();
+        suspendUpscaleForPip();
         const fsEl = getFullscreenElement();
         if (fsEl === container) {
           exitCurrentFullscreen();
@@ -921,6 +1369,7 @@ export function createHlsPlayer(
   video.addEventListener(
     "leavepictureinpicture",
     () => {
+      restoreUpscaleAfterPip();
       controls?.syncState();
       controls?.showControls(true);
     },
@@ -929,11 +1378,12 @@ export function createHlsPlayer(
   video.addEventListener(
     "webkitpresentationmodechanged",
     () => {
-      if (
-        (video as any).webkitPresentationMode === "picture-in-picture" &&
-        isUpscaleMode
-      ) {
-        disableUpscale();
+      if ((video as any).webkitPresentationMode === "picture-in-picture") {
+        if (isUpscaleMode) {
+          suspendUpscaleForPip();
+        }
+      } else {
+        restoreUpscaleAfterPip();
       }
       controls?.syncState();
       controls?.showControls(true);
@@ -953,7 +1403,7 @@ export function createHlsPlayer(
   video.addEventListener(
     "seeked",
     () => {
-      if (!destroyed && video.currentTime > 0) {
+      if (!destroyed && video.currentTime > 0 && !options.isProgrammaticSeek?.()) {
         options.onPersistProgress?.(video.currentTime, video.duration || 0);
       }
     },
@@ -1019,6 +1469,9 @@ export function createHlsPlayer(
       ) {
         return;
       }
+      const isFullscreenActive = Boolean(
+        document.fullscreenElement || (document as any).webkitFullscreenElement
+      );
       const isInteractiveControl =
         tag === "button" ||
         tag === "a" ||
@@ -1030,27 +1483,36 @@ export function createHlsPlayer(
       const inPlayerControls = Boolean(
         activeEl?.closest(".pctrl-menu, .pctrl-bar")
       );
+      const onSeekVolOrMenu = Boolean(
+        activeEl?.closest(".pctrl-progress, .pctrl-vol-slider, .pctrl-menu")
+      );
       if (
-        (!(document.fullscreenElement || (document as any).webkitFullscreenElement) &&
+        (!isFullscreenActive &&
           isInteractiveControl &&
           (e.code === "Space" || e.code === "ArrowLeft" || e.code === "ArrowRight")) ||
         (inPlayerControls &&
-          (e.code === "Space" || e.code === "ArrowLeft" || e.code === "ArrowRight"))
+          (e.code === "Space" ||
+            ((!isFullscreenActive || onSeekVolOrMenu) &&
+              (e.code === "ArrowLeft" || e.code === "ArrowRight"))))
       ) {
         return;
       }
 
       const keyCode = e.keyCode || (e as any).which || 0;
+      const guestLocked = Boolean(options.isGuestLocked?.());
       if (e.code === "Space" || e.code === "MediaPlayPause" || keyCode === 10252) {
+        if (guestLocked) return;
         e.preventDefault();
         if (video.paused) video.play().catch(() => {});
         else video.pause();
         controls?.showControls(true);
       } else if (e.code === "MediaPlay" || keyCode === 415) {
+        if (guestLocked) return;
         e.preventDefault();
         video.play().catch(() => {});
         controls?.showControls(true);
       } else if (e.code === "MediaPause" || keyCode === 19) {
+        if (guestLocked) return;
         e.preventDefault();
         video.pause();
         controls?.showControls(true);
@@ -1059,6 +1521,7 @@ export function createHlsPlayer(
         e.code === "MediaFastForward" ||
         keyCode === 417
       ) {
+        if (guestLocked) return;
         e.preventDefault();
         const dur =
           Number.isFinite(video.duration) && video.duration > 0
@@ -1072,6 +1535,7 @@ export function createHlsPlayer(
         e.code === "MediaRewind" ||
         keyCode === 412
       ) {
+        if (guestLocked) return;
         e.preventDefault();
         video.currentTime = Math.max(0, video.currentTime - 10);
         controls?.syncState();
@@ -1082,7 +1546,14 @@ export function createHlsPlayer(
         controls?.syncState();
       } else if (e.code === "KeyM") {
         e.preventDefault();
-        video.muted = !video.muted;
+        if (video.muted || video.volume === 0) {
+          video.muted = false;
+          if (video.volume === 0) {
+            video.volume = 1;
+          }
+        } else {
+          video.muted = true;
+        }
         controls?.syncState();
         controls?.showControls(true);
       } else if (e.code === "KeyD" && options.onToggleDanmaku) {
@@ -1091,6 +1562,15 @@ export function createHlsPlayer(
           controls?.syncState();
           controls?.showControls(true);
         }
+      } else if (
+        options.isWatchPartyActive?.() &&
+        options.onSendReaction &&
+        e.key >= "1" &&
+        e.key <= "6" &&
+        !document.querySelector(".modal-backdrop, .wp-popover:not([hidden])")
+      ) {
+        e.preventDefault();
+        options.onSendReaction(Number(e.key));
       }
     },
     { signal }
@@ -1100,6 +1580,126 @@ export function createHlsPlayer(
 
   return {
     getVideoElement: () => video,
+    getEffectivePlaybackTime() {
+      if (
+        pendingSeek > 0 &&
+        (!initialSeekApplied || Math.abs((video.currentTime || 0) - pendingSeek) > 5)
+      ) {
+        return pendingSeek;
+      }
+      return video.currentTime || 0;
+    },
+    setAutoplayMutedGuard(active: boolean) {
+      autoplayMutedGuard = active;
+    },
+    clearAutoplayMutedAndUnmute() {
+      autoplayMutedGuard = false;
+      try {
+        if (video.volume === 0) {
+          video.volume = savedVolumeState.volume && savedVolumeState.volume > 0 ? savedVolumeState.volume : 1;
+        }
+        video.muted = false;
+      } catch {}
+      controls?.syncState();
+    },
+    setGuestAutoplayBanner(mode, onClick) {
+      if (destroyed) return;
+      guestAutoplayBannerMode = mode;
+      if (mode === "none") {
+        if (guestAutoplayBannerEl) {
+          guestAutoplayBannerEl.remove();
+          guestAutoplayBannerEl = null;
+        }
+        return;
+      }
+      if (!guestAutoplayBannerEl) {
+        guestAutoplayBannerEl = document.createElement("button");
+        guestAutoplayBannerEl.type = "button";
+        guestAutoplayBannerEl.className = "wp-unmute-pill";
+        const inner = document.createElement("span");
+        inner.className = "wp-action-btn-inner";
+        guestAutoplayBannerEl.appendChild(inner);
+        guestAutoplayBannerEl.addEventListener("pointerdown", (e) => e.stopPropagation(), { signal });
+        guestAutoplayBannerEl.addEventListener("mousedown", (e) => e.stopPropagation(), { signal });
+        guestAutoplayBannerEl.addEventListener("dblclick", (e) => e.stopPropagation(), { signal });
+        container.appendChild(guestAutoplayBannerEl);
+      }
+      const btn = guestAutoplayBannerEl;
+      const inner = btn.firstElementChild as HTMLElement | null;
+      if (inner) {
+        inner.textContent =
+          mode === "sync-unmute" ? t("wp.clickToSyncUnmute") : t("wp.clickToUnmute");
+      }
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        onClick?.();
+      };
+      btn.dataset.wpBannerMode = mode;
+    },
+    setSyncHoldBanner(active: boolean) {
+      if (destroyed) return;
+      if (!active) {
+        if (syncHoldBannerEl) {
+          syncHoldBannerEl.remove();
+          syncHoldBannerEl = null;
+        }
+        return;
+      }
+      if (!syncHoldBannerEl) {
+        syncHoldBannerEl = document.createElement("div");
+        syncHoldBannerEl.className = "wp-sync-pill";
+        syncHoldBannerEl.setAttribute("role", "status");
+        const dot = document.createElement("span");
+        dot.className = "wp-sync-dot";
+        dot.setAttribute("aria-hidden", "true");
+        const txt = document.createElement("span");
+        txt.className = "wp-sync-text";
+        txt.textContent = t("wp.syncing");
+        syncHoldBannerEl.append(dot, txt);
+        container.appendChild(syncHoldBannerEl);
+      }
+    },
+    spawnReaction(id: number) {
+      if (destroyed) return;
+      const EMOJIS = ["😂", "🔥", "😮", "😢", "😡", "💩"];
+      const emoji = EMOJIS[id - 1];
+      if (!emoji) return;
+      if (!reactLayerEl) {
+        reactLayerEl = document.createElement("div");
+        reactLayerEl.className = "wp-react-layer";
+        reactLayerEl.setAttribute("aria-hidden", "true");
+        container.appendChild(reactLayerEl);
+      }
+      // Cap simultaneous floating reactions to prevent DOM buildup under rapid bursts
+      while (reactLayerEl.childElementCount >= 40) {
+        reactLayerEl.firstElementChild?.remove();
+      }
+      const el = document.createElement("span");
+      el.className = "wp-react-float";
+      el.textContent = emoji;
+      const lane = reactNextLane % 6;
+      reactNextLane++;
+      el.style.top = `${6 + lane * 6.5}%`;
+      const removeEl = () => {
+        el.remove();
+      };
+      el.addEventListener("animationend", removeEl, { once: true });
+      const fallbackTimer = setTimeout(removeEl, 5800);
+      signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(fallbackTimer);
+          el.remove();
+        },
+        { once: true }
+      );
+      reactLayerEl.appendChild(el);
+    },
+    exitFullscreenIfActive() {
+      if (getFullscreenElement()) {
+        exitCurrentFullscreen();
+      }
+    },
     toggleUpscale,
     setUpscaleAnimation(isAnimation: boolean) {
       if (destroyed) return;
@@ -1115,17 +1715,40 @@ export function createHlsPlayer(
       if (destroyed) return;
       danmaku?.setComments(nextComments);
     },
+    syncControls() {
+      if (destroyed) return;
+      controls?.syncState();
+    },
     destroy() {
       if (destroyed) return;
       destroyed = true;
       playbackGen++;
       isUpscaleMode = false;
+      resumeUpscaleAfterPip = false;
       isContainerFullscreen = false;
       ac.abort();
       controls?.destroy();
       controls = null;
+      if (guestAutoplayBannerEl) {
+        guestAutoplayBannerEl.remove();
+        guestAutoplayBannerEl = null;
+      }
+      if (syncHoldBannerEl) {
+        syncHoldBannerEl.remove();
+        syncHoldBannerEl = null;
+      }
+      if (reactLayerEl) {
+        reactLayerEl.remove();
+        reactLayerEl = null;
+      }
       danmaku?.destroy();
       danmaku = null;
+      seekPreview?.destroy();
+      seekPreview = null;
+      ptsAdDetector?.destroy();
+      ptsAdDetector = null;
+      surround?.destroy();
+      surround = null;
       upscaler?.destroy();
       upscaler = null;
       container.classList.remove("is-upscaling", "is-controls-visible");
