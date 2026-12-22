@@ -25,6 +25,14 @@ export interface BrowseVodItem {
   };
 }
 
+interface VodApiResponse {
+  list?: Array<Record<string, any>>;
+  class?: unknown[];
+  page?: number | string;
+  pagecount?: number | string;
+  total?: number | string;
+}
+
 function parseVodPlayData(rawFrom: string, rawUrl: string) {
   const froms = String(rawFrom || "default")
     .split("$$$")
@@ -47,9 +55,15 @@ function parseVodPlayData(rawFrom: string, rawUrl: string) {
       .forEach((entry, eIdx) => {
         const parts = entry.split("$");
         const epLabel = parts.length > 1 ? parts[0].trim() : `第${eIdx + 1}集`;
-        const epUrl = (parts.length > 1 ? parts.slice(1).join("$") : parts[0]).trim();
+        const epUrl = (
+          parts.length > 1 ? parts.slice(1).join("$") : parts[0]
+        ).trim();
         if (epUrl.startsWith("http://") || epUrl.startsWith("https://")) {
-          episodes.push({ label: epLabel || "正片", url: epUrl, index: episodes.length });
+          episodes.push({
+            label: epLabel || "正片",
+            url: epUrl,
+            index: episodes.length,
+          });
         }
       });
     if (episodes.length > 0) {
@@ -72,7 +86,7 @@ function parseVodPlayData(rawFrom: string, rawUrl: string) {
 
 export async function handleVodBrowse(
   params: URLSearchParams,
-  env: Record<string, any>
+  env: Record<string, any>,
 ): Promise<{ status: number; body: any }> {
   let sites: any[] = [];
   try {
@@ -89,7 +103,10 @@ export async function handleVodBrowse(
     sites[0];
 
   if (!site || !site.api) {
-    return { status: 404, body: { error: `VOD site '${requestedSite}' not found` } };
+    return {
+      status: 404,
+      body: { error: `VOD site '${requestedSite}' not found` },
+    };
   }
 
   const baseApi = String(site.api).replace(/\/+$/, "");
@@ -113,17 +130,16 @@ export async function handleVodBrowse(
       fetch(listUrl.toString(), {
         headers: { "User-Agent": "okhttp/4.12.0" },
         signal: AbortSignal.timeout(8000),
-      }).then((r) => r.json()),
+      }).then((r) => r.json() as Promise<VodApiResponse>),
       needClass
         ? fetch(classUrl.toString(), {
             headers: { "User-Agent": "okhttp/4.12.0" },
             signal: AbortSignal.timeout(6000),
           })
-            .then((r) => r.json())
+            .then((r) => r.json() as Promise<VodApiResponse>)
             .catch(() => null)
         : Promise.resolve(null),
     ]);
-
     const latencyMs = Date.now() - startMs;
     const rawList = Array.isArray(listRes?.list) ? listRes.list : [];
     const items: BrowseVodItem[] = [];
@@ -131,7 +147,7 @@ export async function handleVodBrowse(
     for (const row of rawList) {
       const { playGroups, episodes } = parseVodPlayData(
         row.vod_play_from,
-        row.vod_play_url
+        row.vod_play_url,
       );
       if (episodes.length === 0) continue;
       const vodName = String(row.vod_name || "").trim();
@@ -164,8 +180,8 @@ export async function handleVodBrowse(
     const classes = Array.isArray(classRes?.class)
       ? classRes.class
       : Array.isArray(listRes?.class)
-      ? listRes.class
-      : [];
+        ? listRes.class
+        : [];
 
     const availableSites = sites
       .filter((s) => s && s.id && s.api && !s.disabled)
@@ -195,16 +211,17 @@ export async function handleVodBrowse(
   }
 }
 
-export const onRequestGet: PagesFunction = async (context) => {
+export const onRequestGet = async (context: {
+  request: Request;
+  env: Record<string, any>;
+}) => {
   const url = new URL(context.request.url);
-  const result = await handleVodBrowse(
-    url.searchParams,
-    context.env as Record<string, any>
-  );
+  const result = await handleVodBrowse(url.searchParams, context.env);
   return Response.json(result.body, {
     status: result.status,
     headers: {
-      "Cache-Control": result.status === 200 ? "public, max-age=120" : "no-store",
+      "Cache-Control":
+        result.status === 200 ? "public, max-age=120" : "no-store",
     },
   });
 };
