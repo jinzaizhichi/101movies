@@ -25,6 +25,16 @@ export interface BrowseVodItem {
   };
 }
 
+interface VodSiteConfig {
+  id: string;
+  name?: string;
+  api: string;
+  enabled?: boolean;
+  disabled?: boolean;
+  adult?: boolean;
+  tier?: number;
+}
+
 interface VodApiResponse {
   list?: Array<Record<string, any>>;
   class?: unknown[];
@@ -84,36 +94,193 @@ function parseVodPlayData(rawFrom: string, rawUrl: string) {
   };
 }
 
+function buildBrowseItems(
+  rawList: Array<Record<string, any>>,
+  site: VodSiteConfig,
+  latencyMs: number,
+): BrowseVodItem[] {
+  const items: BrowseVodItem[] = [];
+  for (const row of rawList) {
+    const { playGroups, episodes } = parseVodPlayData(
+      row.vod_play_from,
+      row.vod_play_url,
+    );
+    if (episodes.length === 0) continue;
+    const vodName = String(row.vod_name || "").trim();
+    const vodPic = String(row.vod_pic || "").trim();
+    const vodRemarks = String(row.vod_remarks || row.type_name || "").trim();
+    items.push({
+      vodId: row.vod_id,
+      typeId: row.type_id,
+      typeName: String(row.type_name || ""),
+      vodName,
+      vodPic,
+      vodRemarks,
+      vodTime: String(row.vod_time || ""),
+      vodBlurb: String(row.vod_blurb || vodName).trim(),
+      source: {
+        sourceId: site.id,
+        sourceName: site.name || site.id,
+        fromConfig: playGroups[0]?.label || "default",
+        vodId: row.vod_id,
+        vodName,
+        vodRemarks,
+        vodPic,
+        latencyMs,
+        playGroups,
+        episodes,
+      },
+    });
+  }
+  return items;
+}
+
+function scoreKeywordRelevance(title: string, keyword: string): number {
+  const t = title.toLowerCase();
+  const q = keyword.toLowerCase();
+  if (!q) return 0;
+  if (t === q) return 3;
+  if (t.startsWith(q)) return 2;
+  if (t.includes(q)) return 1;
+  return 0;
+}
+
 export async function handleVodBrowse(
   params: URLSearchParams,
   env: Record<string, any>,
 ): Promise<{ status: number; body: any }> {
-  let sites: any[] = [];
+  let rawSites: VodSiteConfig[] = [];
   try {
     const raw = env?.VOD_SITES_JSON || process.env.VOD_SITES_JSON || "[]";
-    sites = JSON.parse(raw);
+    rawSites = JSON.parse(raw);
   } catch {
-    sites = [];
+    rawSites = [];
   }
 
-  const requestedSite = (params.get("site") || "senlin").trim();
-  const site =
-    sites.find((s) => s && s.id === requestedSite) ||
-    sites.find((s) => s && s.adult) ||
-    sites[0];
+  const activeSites = rawSites.filter(
+    (s): s is VodSiteConfig =>
+      Boolean(s && s.id && s.api && s.enabled !== false && !s.disabled),
+  );
 
-  if (!site || !site.api) {
+  const availableSites = activeSites.map((s) => ({
+    id: String(s.id),
+    name: String(s.name || s.id),
+    adult: Boolean(s.adult),
+    tier: typeof s.tier === "number" ? s.tier : 1,
+  }));
+
+  if (activeSites.length === 0) {
     return {
       status: 404,
-      body: { error: `VOD site '${requestedSite}' not found` },
+      body: { error: "No active VOD sites configured" },
     };
   }
 
-  const baseApi = String(site.api).replace(/\/+$/, "");
+  const requestedSite = (params.get("site") || "all").trim();
   const t = (params.get("t") || "").trim();
   const wd = (params.get("wd") || "").trim();
   const pg = Math.max(1, parseInt(params.get("pg") || "1", 10) || 1);
   const needClass = params.get("class") === "1";
+
+  // 聚合模式：搜索时并发查询全部已启用站点（上限 18 站，严控 CF Workers 50 subrequest 预算）；
+  // 浏览最新时仅并发查询速度最快的前 4 个主力站，兼顾响应速度与新鲜度。
+  if (requestedSite === "all") {
+    const tier3Sites = activeSites.filter((s) => (s.tier ?? 1) >= 3);
+    const targetSites = wd
+      ? activeSites.slice(0, 18)
+      : (tier3Sites.length > 0 ? tier3Sites : activeSites).slice(0, 4);
+
+    const perSiteTimeoutMs = wd ? 5500 : 5000;
+    const perSiteLimit = wd ? 8 : 12;
+
+    const settled = await Promise.allSettled(
+      targetSites.map(async (site) => {
+        const baseApi = String(site.api).replace(/\/+$/, "");
+        const listUrl = new URL(baseApi);
+        listUrl.searchParams.set("ac", "videolist");
+        listUrl.searchParams.set("pg", String(wd ? 1 : pg));
+        if (wd) listUrl.searchParams.set("wd", wd);
+
+        const startMs = Date.now();
+        const res = await fetch(listUrl.toString(), {
+          headers: { "User-Agent": "okhttp/4.12.0" },
+          signal: AbortSignal.timeout(perSiteTimeoutMs),
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const data = (await res.json()) as VodApiResponse;
+        const latencyMs = Date.now() - startMs;
+        const rawList = Array.isArray(data?.list) ? data.list : [];
+        const items = buildBrowseItems(rawList, site, latencyMs).slice(
+          0,
+          perSiteLimit,
+        );
+        return {
+          site,
+          tier: site.tier ?? 1,
+          latencyMs,
+          items,
+        };
+      }),
+    );
+
+    let succeededSites = 0;
+    let hitSites = 0;
+    const merged: Array<{ item: BrowseVodItem; tier: number }> = [];
+
+    for (const r of settled) {
+      if (r.status !== "fulfilled") continue;
+      succeededSites += 1;
+      if (r.value.items.length > 0) {
+        hitSites += 1;
+        for (const item of r.value.items) {
+          merged.push({ item, tier: r.value.tier });
+        }
+      }
+    }
+
+    merged.sort((a, b) => {
+      if (wd) {
+        const relDiff =
+          scoreKeywordRelevance(b.item.vodName, wd) -
+          scoreKeywordRelevance(a.item.vodName, wd);
+        if (relDiff !== 0) return relDiff;
+        if (b.tier !== a.tier) return b.tier - a.tier;
+        return a.item.source.latencyMs - b.item.source.latencyMs;
+      }
+      const timeDiff = b.item.vodTime.localeCompare(a.item.vodTime);
+      if (timeDiff !== 0) return timeDiff;
+      if (b.tier !== a.tier) return b.tier - a.tier;
+      return a.item.source.latencyMs - b.item.source.latencyMs;
+    });
+
+    const items = merged.slice(0, 80).map((entry) => entry.item);
+
+    return {
+      status: 200,
+      body: {
+        mode: "aggregate",
+        site: { id: "all", name: "全部站点（聚合）" },
+        sites: availableSites,
+        queriedSites: targetSites.length,
+        succeededSites,
+        hitSites,
+        page: wd ? 1 : pg,
+        pagecount: wd ? 1 : 20,
+        total: items.length,
+        classes: [],
+        items,
+      },
+    };
+  }
+
+  const site =
+    activeSites.find((s) => s.id === requestedSite) ||
+    activeSites.find((s) => s.adult) ||
+    activeSites[0];
+
+  const baseApi = String(site.api).replace(/\/+$/, "");
 
   const listUrl = new URL(baseApi);
   listUrl.searchParams.set("ac", "videolist");
@@ -142,40 +309,7 @@ export async function handleVodBrowse(
     ]);
     const latencyMs = Date.now() - startMs;
     const rawList = Array.isArray(listRes?.list) ? listRes.list : [];
-    const items: BrowseVodItem[] = [];
-
-    for (const row of rawList) {
-      const { playGroups, episodes } = parseVodPlayData(
-        row.vod_play_from,
-        row.vod_play_url,
-      );
-      if (episodes.length === 0) continue;
-      const vodName = String(row.vod_name || "").trim();
-      const vodPic = String(row.vod_pic || "").trim();
-      const vodRemarks = String(row.vod_remarks || row.type_name || "").trim();
-      items.push({
-        vodId: row.vod_id,
-        typeId: row.type_id,
-        typeName: String(row.type_name || ""),
-        vodName,
-        vodPic,
-        vodRemarks,
-        vodTime: String(row.vod_time || ""),
-        vodBlurb: String(row.vod_blurb || vodName).trim(),
-        source: {
-          sourceId: site.id,
-          sourceName: site.name || site.id,
-          fromConfig: playGroups[0]?.label || "default",
-          vodId: row.vod_id,
-          vodName,
-          vodRemarks,
-          vodPic,
-          latencyMs,
-          playGroups,
-          episodes,
-        },
-      });
-    }
+    const items = buildBrowseItems(rawList, site, latencyMs);
 
     const classes = Array.isArray(classRes?.class)
       ? classRes.class
@@ -183,17 +317,10 @@ export async function handleVodBrowse(
         ? listRes.class
         : [];
 
-    const availableSites = sites
-      .filter((s) => s && s.id && s.api && !s.disabled)
-      .map((s) => ({
-        id: String(s.id),
-        name: String(s.name || s.id),
-        adult: Boolean(s.adult),
-      }));
-
     return {
       status: 200,
       body: {
+        mode: "single",
         site: { id: site.id, name: site.name || site.id },
         sites: availableSites,
         page: Number(listRes?.page || pg),

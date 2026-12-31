@@ -193,7 +193,7 @@ export function mount(container: HTMLElement): ViewCleanup {
   const directSiteSelect = document.createElement("select");
   directSiteSelect.style.cssText =
     "height:34px;padding:0 10px;border-radius:8px;border:1px solid rgba(255,255,255,0.16);background:#18181b;color:#fff;font-size:13px;outline:none;cursor:pointer;";
-  directSiteSelect.innerHTML = `<option value="senlin">森林资源</option>`;
+  directSiteSelect.innerHTML = `<option value="all">全部站点（聚合直搜）</option><option value="senlin">森林资源</option>`;
 
   const directSearchInput = document.createElement("input");
   directSearchInput.type = "text";
@@ -244,7 +244,7 @@ export function mount(container: HTMLElement): ViewCleanup {
 
   let directActive = false;
   let directLoadedOnce = false;
-  let directSiteId = "senlin";
+  let directSiteId = "all";
   let directSitesLoaded = false;
   let directPage = 1;
   let directPageCount = 1;
@@ -255,6 +255,11 @@ export function mount(container: HTMLElement): ViewCleanup {
 
   function renderDirectClasses() {
     directClassBar.innerHTML = "";
+    if (directSiteId === "all") {
+      directClassBar.style.display = "none";
+      return;
+    }
+    directClassBar.style.display = "flex";
     const allChip = document.createElement("button");
     allChip.type = "button";
     allChip.textContent = "全部最新";
@@ -308,6 +313,11 @@ export function mount(container: HTMLElement): ViewCleanup {
       ) {
         directSitesLoaded = true;
         directSiteSelect.innerHTML = "";
+        const allOpt = document.createElement("option");
+        allOpt.value = "all";
+        allOpt.textContent = `全部站点（聚合直搜 · ${data.sites.length}站）`;
+        if (directSiteId === "all") allOpt.selected = true;
+        directSiteSelect.appendChild(allOpt);
         data.sites.forEach((s: { id: string; name: string }) => {
           const opt = document.createElement("option");
           opt.value = s.id;
@@ -327,7 +337,14 @@ export function mount(container: HTMLElement): ViewCleanup {
 
       directPage = Number(data.page || 1);
       directPageCount = Math.max(1, Number(data.pagecount || 1));
-      directPageInfo.textContent = `第 ${directPage} / ${directPageCount} 页（共 ${data.total || 0} 条）`;
+      if (data.mode === "aggregate") {
+        const hitInfo = `${data.hitSites ?? 0}/${data.queriedSites ?? 0} 站命中`;
+        directPageInfo.textContent = directWd
+          ? `${hitInfo} · 共 ${data.total || 0} 条`
+          : `第 ${directPage} 页 · 主力站聚合（${hitInfo}）`;
+      } else {
+        directPageInfo.textContent = `第 ${directPage} / ${directPageCount} 页（共 ${data.total || 0} 条）`;
+      }
       directPrevBtn.disabled = directPage <= 1;
       directNextBtn.disabled = directPage >= directPageCount;
 
@@ -358,9 +375,13 @@ export function mount(container: HTMLElement): ViewCleanup {
           cover.appendChild(img);
         }
         const badge = document.createElement("span");
-        badge.textContent = item.typeName || item.vodRemarks || "直连";
+        const remarkText = item.typeName || item.vodRemarks || "直连";
+        badge.textContent =
+          data.mode === "aggregate" && item.source?.sourceName
+            ? `${item.source.sourceName} · ${remarkText}`
+            : remarkText;
         badge.style.cssText =
-          "position:absolute;top:6px;left:6px;padding:2px 6px;border-radius:4px;background:rgba(0,0,0,0.72);color:#fff;font-size:11px;";
+          "position:absolute;top:6px;left:6px;max-width:calc(100% - 12px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 6px;border-radius:4px;background:rgba(0,0,0,0.72);color:#fff;font-size:11px;";
         cover.appendChild(badge);
 
         const titleEl = document.createElement("div");
@@ -371,7 +392,8 @@ export function mount(container: HTMLElement): ViewCleanup {
 
         card.append(cover, titleEl);
         card.onclick = () => {
-          const routeId = `vod:${data.site?.id || "senlin"}:${item.vodId}`;
+          const srcId = item.source?.sourceId || data.site?.id || "senlin";
+          const routeId = `vod:${srcId}:${item.vodId}`;
           try {
             sessionStorage.setItem(
               `direct_vod_payload:${routeId}`,
@@ -420,7 +442,7 @@ export function mount(container: HTMLElement): ViewCleanup {
   };
 
   directSiteSelect.onchange = () => {
-    directSiteId = directSiteSelect.value || "senlin";
+    directSiteId = directSiteSelect.value || "all";
     directTypeId = "";
     directClasses = [];
     directPage = 1;

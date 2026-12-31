@@ -15,7 +15,8 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "lint:functions": "tsc -p tsconfig.functions.json --noEmit",
-    "sync:env": "bash scripts/sync-env.sh"
+    "sync:env": "bash scripts/sync-env.sh",
+    "vod:check": "node scripts/check-vod-sites.mjs"
   },
   "dependencies": {
     "@cf-wasm/resvg": "^0.4.0",
