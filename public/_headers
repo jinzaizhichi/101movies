@@ -3,9 +3,6 @@
   ! Link
   X-Content-Type-Options: nosniff
   X-Robots-Tag: noindex, nofollow, noarchive
-/
-  ! X-Robots-Tag
-  X-Robots-Tag: index, nofollow
 /favicon.ico
   ! X-Robots-Tag
   ! Cache-Control
@@ -39,7 +36,6 @@
   ! Cache-Control
   Cache-Control: public, max-age=604800
 /og-image.png
-  ! X-Robots-Tag
   ! Cache-Control
   Cache-Control: public, max-age=2592000
 /assets/*

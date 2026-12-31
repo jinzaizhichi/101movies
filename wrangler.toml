@@ -5,7 +5,9 @@ compatibility_flags = ["nodejs_compat"]
 pages_build_output_dir = "dist"
 
 [vars]
-VITE_BACKUP_API_ORIGIN = "https://101movies-backup.pages.dev"
+# 私人自用部署：关闭上游域名迁移卡片，不回退到上游公共备用接口
+DISABLE_DOMAIN_MOVE_CARD = "1"
+VITE_BACKUP_API_ORIGIN = ""
 
 [[d1_databases]]
 binding = "DB"

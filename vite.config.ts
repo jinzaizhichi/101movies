@@ -42,11 +42,12 @@ const CONTACT_EMAIL =
     process.env.VITE_CONTACT_EMAIL ||
     `email@${SITE_DOMAIN}`
   ).trim() || `email@${SITE_DOMAIN}`;
+// 私人自用默认关闭上游域名迁移卡片，避免构建期未注入 wrangler [vars] 时误弹出
 const DISABLE_DOMAIN_MOVE_CARD =
   String(
     process.env.DISABLE_DOMAIN_MOVE_CARD ||
       process.env.VITE_DISABLE_DOMAIN_MOVE_CARD ||
-      ""
+      "1"
   ).trim() === "1";
 
 function vodApiVersionHtmlPlugin(): Plugin {
