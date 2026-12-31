@@ -127,6 +127,14 @@ export function isPartialMediaDetails(details: unknown): boolean {
   );
 }
 
+const partialTmdbListSet = new WeakSet<object>();
+
+export function isPartialTmdbList(data: unknown): boolean {
+  return Boolean(
+    data && typeof data === "object" && partialTmdbListSet.has(data)
+  );
+}
+
 async function fetchTmdbJson(
   url: string,
   timeoutMs = 4500,
@@ -134,9 +142,11 @@ async function fetchTmdbJson(
 ): Promise<any> {
   const res = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
   if (allow404 && res.status === 404) {
+    await res.body?.cancel().catch(() => {});
     return { success: false, _notFound: true };
   }
   if (!res.ok) {
+    await res.body?.cancel().catch(() => {});
     throw new Error(`TMDB HTTP ${res.status}`);
   }
   return res.json();
@@ -216,7 +226,13 @@ export async function fetchTmdb(
     32
   );
 
-  if (verifiedResults.length > 0) {
+  const isPartial =
+    res1.status !== "fulfilled" ||
+    res2.status !== "fulfilled" ||
+    zhRes1.status !== "fulfilled" ||
+    zhRes2.status !== "fulfilled";
+
+  if (verifiedResults.length > 0 && !isPartial) {
     setBoundedCache(
       tmdbListCache,
       endpoint,
@@ -228,13 +244,99 @@ export async function fetchTmdb(
     );
   }
 
-  return { page: 1, results: verifiedResults };
+  const payload = { page: 1, results: verifiedResults };
+  if (isPartial) {
+    partialTmdbListSet.add(payload);
+  }
+  return payload;
+}
+
+export type RegionalCategoryId = "hk" | "cn" | "jp" | "kr";
+
+export interface RegionalCategoryConfig {
+  id: RegionalCategoryId;
+  originCountry: string;
+  originalLanguageParam: string;
+  allowedLangs: ReadonlySet<string>;
+  recentMinVotes: number;
+  popMinVotes: number;
+  discoverMinVotes: number;
+  filterMinVotes: number;
+  withoutGenres: string;
+}
+
+const ZH_REGIONAL_LANGS = new Set(["cn", "zh", "yue"]);
+const JA_REGIONAL_LANGS = new Set(["ja"]);
+const KO_REGIONAL_LANGS = new Set(["ko"]);
+
+export function isRegionalCategory(
+  genre?: string
+): genre is RegionalCategoryId {
+  const g = String(genre || "").toLowerCase().trim();
+  return g === "hk" || g === "cn" || g === "jp" || g === "kr";
+}
+
+export function getRegionalCategoryConfig(
+  region: RegionalCategoryId,
+  type: "movie" | "tv"
+): RegionalCategoryConfig {
+  switch (region) {
+    case "hk":
+      return {
+        id: "hk",
+        originCountry: "HK",
+        originalLanguageParam: "cn%7Czh%7Cyue",
+        allowedLangs: ZH_REGIONAL_LANGS,
+        recentMinVotes: 1,
+        popMinVotes: type === "movie" ? 5 : 2,
+        discoverMinVotes: 1,
+        filterMinVotes: 1,
+        withoutGenres: "",
+      };
+    case "cn":
+      return {
+        id: "cn",
+        originCountry: "CN%7CHK%7CTW",
+        originalLanguageParam: "cn%7Czh%7Cyue",
+        allowedLangs: ZH_REGIONAL_LANGS,
+        recentMinVotes: 1,
+        popMinVotes: type === "movie" ? 5 : 2,
+        discoverMinVotes: 1,
+        filterMinVotes: 1,
+        withoutGenres: "",
+      };
+    case "jp":
+      return {
+        id: "jp",
+        originCountry: "JP",
+        originalLanguageParam: "ja",
+        allowedLangs: JA_REGIONAL_LANGS,
+        recentMinVotes: type === "movie" ? 10 : 5,
+        popMinVotes: type === "movie" ? 15 : 10,
+        discoverMinVotes: type === "movie" ? 10 : 5,
+        filterMinVotes: type === "movie" ? 5 : 3,
+        // Exclude anime + news/reality/talk on JP TV so it surfaces J-dramas without duplicating Animation
+        withoutGenres: type === "tv" ? "16,10763,10764,10767" : "",
+      };
+    case "kr":
+      return {
+        id: "kr",
+        originCountry: "KR",
+        originalLanguageParam: "ko",
+        allowedLangs: KO_REGIONAL_LANGS,
+        recentMinVotes: type === "movie" ? 10 : 5,
+        popMinVotes: type === "movie" ? 15 : 10,
+        discoverMinVotes: type === "movie" ? 10 : 5,
+        filterMinVotes: type === "movie" ? 5 : 3,
+        withoutGenres: type === "tv" ? "10763,10764,10767" : "",
+      };
+  }
 }
 
 export async function fetchTrendingRegion(
   type: "movie" | "tv",
   apiKey: string,
-  region: "hk" | "cn" = "hk",
+  region: RegionalCategoryId = "hk",
   catalogDb?: CatalogDbLike
 ): Promise<any[]> {
   if (!apiKey) return [];
@@ -244,16 +346,19 @@ export async function fetchTrendingRegion(
     return cached.results;
   }
 
-  const originCountry = region === "cn" ? "CN%7CHK%7CTW" : "HK";
+  const cfg = getRegionalCategoryConfig(region, type);
   const recentYear = new Date().getFullYear() - 3;
   const recentDate = `${recentYear}-01-01`;
   const dateFilter =
     type === "movie"
       ? `primary_release_date.gte=${recentDate}`
       : `first_air_date.gte=${recentDate}`;
-  const popMinVotes = type === "movie" ? 5 : 2;
-  const recentUrl = `${TMDB_BASE_URL}/discover/${type}?sort_by=popularity.desc&with_origin_country=${originCountry}&${dateFilter}&vote_count.gte=1`;
-  const popUrl = `${TMDB_BASE_URL}/discover/${type}?sort_by=popularity.desc&with_origin_country=${originCountry}&vote_count.gte=${popMinVotes}`;
+  const langFilter = `with_original_language=${cfg.originalLanguageParam}`;
+  const withoutGenresFilter = cfg.withoutGenres
+    ? `&without_genres=${encodeURIComponent(cfg.withoutGenres)}`
+    : "";
+  const recentUrl = `${TMDB_BASE_URL}/discover/${type}?sort_by=popularity.desc&with_origin_country=${cfg.originCountry}&${langFilter}${withoutGenresFilter}&${dateFilter}&vote_count.gte=${cfg.recentMinVotes}`;
+  const popUrl = `${TMDB_BASE_URL}/discover/${type}?sort_by=popularity.desc&with_origin_country=${cfg.originCountry}&${langFilter}${withoutGenresFilter}&vote_count.gte=${cfg.popMinVotes}`;
 
   const [recentRes, popRes, recentZhRes, popZhRes] = await Promise.allSettled<any>([
     fetchTmdbJson(`${recentUrl}&api_key=${apiKey}`, 4500),
@@ -282,6 +387,12 @@ export async function fetchTrendingRegion(
     if (settled.status === "fulfilled" && Array.isArray((settled.value as any)?.results)) {
       for (const item of (settled.value as any).results) {
         if (item && typeof item.id === "number" && !seenIds.has(item.id)) {
+          const origLang = String(item.original_language || "")
+            .toLowerCase()
+            .trim();
+          if (origLang && !cfg.allowedLangs.has(origLang)) {
+            continue;
+          }
           seenIds.add(item.id);
           const zhTitle = zhMap.get(item.id);
           combined.push({
@@ -294,7 +405,10 @@ export async function fetchTrendingRegion(
     }
   }
 
-  const releasedCandidates = filterReleasedMedia(combined, 1).slice(0, 40);
+  const releasedCandidates = filterReleasedMedia(
+    combined,
+    cfg.filterMinVotes
+  ).slice(0, 40);
   const results = await filterItemsByServerAvailability(
     releasedCandidates,
     type,
@@ -305,7 +419,13 @@ export async function fetchTrendingRegion(
     32
   );
 
-  if (results.length > 0) {
+  const isPartial =
+    recentRes.status !== "fulfilled" ||
+    popRes.status !== "fulfilled" ||
+    recentZhRes.status !== "fulfilled" ||
+    popZhRes.status !== "fulfilled";
+
+  if (results.length > 0 && !isPartial) {
     setBoundedCache(
       tmdbListCache,
       cacheKey,
@@ -317,6 +437,9 @@ export async function fetchTrendingRegion(
     );
   }
 
+  if (isPartial) {
+    partialTmdbListSet.add(results);
+  }
   return results;
 }
 
@@ -609,6 +732,12 @@ export async function fetchMediaDetails(
     zh_overview,
     vote_average:
       typeof baseData.vote_average === "number" ? baseData.vote_average : 0,
+    status:
+      typeof baseData.status === "string"
+        ? baseData.status
+        : typeof zhData.status === "string"
+        ? zhData.status
+        : undefined,
     release_date: baseData.release_date || zhData.release_date,
     first_air_date: baseData.first_air_date || zhData.first_air_date,
     runtime: typeof baseData.runtime === "number" ? baseData.runtime : undefined,
@@ -766,6 +895,8 @@ const VALID_GENRE_SLUGS = new Set([
   "all",
   "hk",
   "cn",
+  "jp",
+  "kr",
   "action",
   "scifi",
   "sci-fi",

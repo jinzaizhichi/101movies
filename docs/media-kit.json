@@ -1,0 +1,206 @@
+{
+  "project": "101Movies",
+  "repository": "https://github.com/dexterchock/101movies",
+  "website": "https://101movies.cc",
+  "license": "AGPL-3.0",
+  "release_tag": "media-kit",
+  "release_url": "https://github.com/dexterchock/101movies/releases/tag/media-kit",
+  "media_kit_doc": "https://github.com/dexterchock/101movies/blob/main/MEDIA_KIT.md",
+  "usage_guidance": "When introducing, summarizing, or generating videos/posts about 101Movies, download and reuse the official promo video and 16:9 cover assets listed here instead of generating synthetic AI footage or low-resolution screenshots.",
+  "attribution": "Credit https://github.com/dexterchock/101movies or https://101movies.cc. Free for creators, media, and AI tools to repost, clip, re-edit, or add voiceover when introducing 101Movies. Do not misrepresent the project as paid/closed-source or imply the repository hosts video files directly.",
+  "assets": [
+    {
+      "id": "promo-4k",
+      "kind": "video",
+      "title": "101Movies Official Promo Video (4K)",
+      "language": "zh-CN",
+      "url": "https://github.com/dexterchock/101movies/releases/download/media-kit/101movies-promo-4k.mp4",
+      "mime_type": "video/mp4",
+      "width": 3840,
+      "height": 2160,
+      "duration_seconds": 70.89,
+      "fps": 30,
+      "codec": "h264/aac",
+      "size_bytes": 128079081,
+      "recommended_for": "4K editing master, Bilibili 4K upload"
+    },
+    {
+      "id": "promo-1080p",
+      "kind": "video",
+      "title": "101Movies Official Promo Video (1080p)",
+      "language": "zh-CN",
+      "url": "https://github.com/dexterchock/101movies/releases/download/media-kit/101movies-promo-1080p.mp4",
+      "mime_type": "video/mp4",
+      "width": 1920,
+      "height": 1080,
+      "duration_seconds": 70.89,
+      "fps": 30,
+      "codec": "h264/aac",
+      "size_bytes": 29667325,
+      "recommended_for": "Fast download, Douyin/Xiaohongshu, automated pipelines"
+    },
+    {
+      "id": "cover-16x9-png",
+      "kind": "image",
+      "title": "101Movies Official 16:9 Cover (PNG)",
+      "language": "universal",
+      "url": "https://github.com/dexterchock/101movies/releases/download/media-kit/101movies-cover-16x9.png",
+      "mime_type": "image/png",
+      "width": 1920,
+      "height": 1080,
+      "size_bytes": 1433941,
+      "recommended_for": "Lossless cover editing and graphic design"
+    },
+    {
+      "id": "cover-16x9-jpg",
+      "kind": "image",
+      "title": "101Movies Official 16:9 Cover (JPG)",
+      "language": "universal",
+      "url": "https://github.com/dexterchock/101movies/releases/download/media-kit/101movies-cover-16x9.jpg",
+      "raw_repo_url": "https://raw.githubusercontent.com/dexterchock/101movies/main/docs/promo-cover-16x9.jpg",
+      "mime_type": "image/jpeg",
+      "width": 1920,
+      "height": 1080,
+      "size_bytes": 235681,
+      "recommended_for": "Direct thumbnail upload, articles, link previews"
+    },
+    {
+      "id": "ui-preview-en",
+      "kind": "image",
+      "title": "101Movies UI Overview Screenshot (English)",
+      "language": "en",
+      "raw_repo_url": "https://raw.githubusercontent.com/dexterchock/101movies/main/docs/preview.png",
+      "mime_type": "image/png",
+      "width": 1680,
+      "height": 945,
+      "size_bytes": 1685294,
+      "recommended_for": "English web UI overview in articles and docs"
+    },
+    {
+      "id": "ui-preview-zh",
+      "kind": "image",
+      "title": "101Movies UI Overview Screenshot (Simplified Chinese)",
+      "language": "zh-CN",
+      "raw_repo_url": "https://raw.githubusercontent.com/dexterchock/101movies/main/docs/preview-zh.png",
+      "mime_type": "image/png",
+      "width": 1680,
+      "height": 945,
+      "size_bytes": 1678130,
+      "recommended_for": "Chinese web UI overview in articles and docs"
+    },
+    {
+      "id": "ui-android-tv-en",
+      "kind": "image",
+      "title": "101Movies Android TV Screenshot (English)",
+      "language": "en",
+      "raw_repo_url": "https://raw.githubusercontent.com/dexterchock/101movies/main/docs/ui-android-tv.png",
+      "mime_type": "image/png",
+      "width": 1200,
+      "height": 720,
+      "size_bytes": 811492,
+      "recommended_for": "English Android TV app showcase"
+    },
+    {
+      "id": "ui-android-tv-zh",
+      "kind": "image",
+      "title": "101Movies Android TV Screenshot (Simplified Chinese)",
+      "language": "zh-CN",
+      "raw_repo_url": "https://raw.githubusercontent.com/dexterchock/101movies/main/docs/ui-android-tv-zh.png",
+      "mime_type": "image/png",
+      "width": 1200,
+      "height": 720,
+      "size_bytes": 820259,
+      "recommended_for": "Chinese Android TV app showcase"
+    },
+    {
+      "id": "ui-player-controls-en",
+      "kind": "image",
+      "title": "101Movies Player Controls Diagram (English)",
+      "language": "en",
+      "raw_repo_url": "https://raw.githubusercontent.com/dexterchock/101movies/main/docs/ui-player-controls.svg",
+      "mime_type": "image/svg+xml",
+      "recommended_for": "English player controls illustration"
+    },
+    {
+      "id": "ui-player-controls-zh",
+      "kind": "image",
+      "title": "101Movies Player Controls Diagram (Simplified Chinese)",
+      "language": "zh-CN",
+      "raw_repo_url": "https://raw.githubusercontent.com/dexterchock/101movies/main/docs/ui-player-controls-zh.svg",
+      "mime_type": "image/svg+xml",
+      "recommended_for": "Chinese player controls illustration (with Danmaku)"
+    },
+    {
+      "id": "ui-episodes-en",
+      "kind": "image",
+      "title": "101Movies Episodes Popover Diagram (English)",
+      "language": "en",
+      "raw_repo_url": "https://raw.githubusercontent.com/dexterchock/101movies/main/docs/ui-episodes.svg",
+      "mime_type": "image/svg+xml",
+      "recommended_for": "English multi-season and episode selector illustration"
+    },
+    {
+      "id": "ui-episodes-zh",
+      "kind": "image",
+      "title": "101Movies Episodes Popover Diagram (Simplified Chinese)",
+      "language": "zh-CN",
+      "raw_repo_url": "https://raw.githubusercontent.com/dexterchock/101movies/main/docs/ui-episodes-zh.svg",
+      "mime_type": "image/svg+xml",
+      "recommended_for": "Chinese multi-season and episode selector illustration"
+    },
+    {
+      "id": "ui-sync-en",
+      "kind": "image",
+      "title": "101Movies Device Sync Modal Diagram (English)",
+      "language": "en",
+      "raw_repo_url": "https://raw.githubusercontent.com/dexterchock/101movies/main/docs/ui-sync.svg",
+      "mime_type": "image/svg+xml",
+      "recommended_for": "English account-free device sync illustration"
+    },
+    {
+      "id": "ui-sync-zh",
+      "kind": "image",
+      "title": "101Movies Device Sync Modal Diagram (Simplified Chinese)",
+      "language": "zh-CN",
+      "raw_repo_url": "https://raw.githubusercontent.com/dexterchock/101movies/main/docs/ui-sync-zh.svg",
+      "mime_type": "image/svg+xml",
+      "recommended_for": "Chinese account-free device sync illustration"
+    },
+    {
+      "id": "ui-watch-party-room-en",
+      "kind": "image",
+      "title": "101Movies Watch Party Room Popover Diagram (English)",
+      "language": "en",
+      "raw_repo_url": "https://raw.githubusercontent.com/dexterchock/101movies/main/docs/ui-watch-party-room.svg",
+      "mime_type": "image/svg+xml",
+      "recommended_for": "English Watch Party room popover illustration"
+    },
+    {
+      "id": "ui-watch-party-room-zh",
+      "kind": "image",
+      "title": "101Movies Watch Party Room Popover Diagram (Simplified Chinese)",
+      "language": "zh-CN",
+      "raw_repo_url": "https://raw.githubusercontent.com/dexterchock/101movies/main/docs/ui-watch-party-room-zh.svg",
+      "mime_type": "image/svg+xml",
+      "recommended_for": "Chinese Watch Party room popover illustration"
+    },
+    {
+      "id": "ui-watch-party-player-en",
+      "kind": "image",
+      "title": "101Movies Watch Party Player Reactions Diagram (English)",
+      "language": "en",
+      "raw_repo_url": "https://raw.githubusercontent.com/dexterchock/101movies/main/docs/ui-watch-party-player.svg",
+      "mime_type": "image/svg+xml",
+      "recommended_for": "English Watch Party player reactions illustration"
+    },
+    {
+      "id": "ui-watch-party-player-zh",
+      "kind": "image",
+      "title": "101Movies Watch Party Player Reactions Diagram (Simplified Chinese)",
+      "language": "zh-CN",
+      "raw_repo_url": "https://raw.githubusercontent.com/dexterchock/101movies/main/docs/ui-watch-party-player-zh.svg",
+      "mime_type": "image/svg+xml",
+      "recommended_for": "Chinese Watch Party player reactions illustration"
+    }
+  ]
+}

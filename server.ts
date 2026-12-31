@@ -13,6 +13,8 @@ import {
   fetchOgMediaMetadata,
   fetchTmdb as fetchSharedTmdb,
   fetchTrendingRegion,
+  getRegionalCategoryConfig,
+  isRegionalCategory,
   resolveTmdbGenre,
 } from "./functions/_shared/tmdb";
 import { searchTmdbWithVodAvailability } from "./functions/_shared/tmdbSearch";
@@ -22,11 +24,20 @@ import {
   getDanmuApiUrl,
 } from "./functions/_shared/danmuService";
 import {
+  buildForbiddenResponse,
+  evaluateApiTokenGuard,
+  isLocalDevHost,
+  isOgApiPath,
+  isVodProxyApiPath,
+} from "./functions/_shared/apiGuard";
+import { createNodeSqliteD1 } from "./src/server/nodeSqliteD1";
+import {
   extractSyncGroupIdFromHeader,
   handleCreateSyncCode,
   handleGetSyncState,
   handlePairSyncCode,
   handleUpdateSyncState,
+  type SyncEnv,
 } from "./functions/_shared/syncService";
 import {
   handleVodProxyRequest,
@@ -38,6 +49,7 @@ import {
 } from "./functions/_shared/vodProxySign";
 import {
   configureVodSitesFromEnv,
+  getTmdbCandidateMetadata,
   resolveStreamsForMedia,
 } from "./src/server/tvboxService";
 
@@ -57,9 +69,36 @@ async function startServer() {
   }
 
   const app = express();
-  const PORT = 3000;
+  app.set("trust proxy", 1);
+  const PORT = Number(process.env.PORT) || 3000;
 
-  app.use(express.json());
+  app.use(express.json({ limit: "512kb" }));
+
+  app.use("/api", (req, res, next) => {
+    if (req.method === "OPTIONS") return next();
+    const proto = req.protocol || "http";
+    const host = req.get("host") || `localhost:${PORT}`;
+    const reqUrl = new URL(req.originalUrl, `${proto}://${host}`);
+    if (
+      isOgApiPath(reqUrl.pathname) ||
+      isVodProxyApiPath(reqUrl.pathname) ||
+      isLocalDevHost(reqUrl)
+    ) {
+      return next();
+    }
+    const tokenGuard = evaluateApiTokenGuard(reqUrl, process.env);
+    if (tokenGuard.enforced && !tokenGuard.allowed) {
+      const forbidden = buildForbiddenResponse(reqUrl, undefined, undefined, true);
+      forbidden.headers.forEach((val, key) => res.setHeader(key, val));
+      return forbidden.text().then((body) => res.status(403).send(body));
+    }
+    return next();
+  });
+
+  app.get("/api/stats", (_req, res) => {
+    res.setHeader("Cache-Control", "public, max-age=60");
+    return res.json({ views: 0, visitors: 0, days: 0 });
+  });
 
   // TMDB Proxy helper delegating to shared Cloudflare/Node logic
   const fetchTmdb = async (
@@ -85,7 +124,7 @@ async function startServer() {
   app.get("/api/tmdb/trending/movie", async (req, res) => {
     const genre = req.query.genre ? String(req.query.genre).trim() : "";
     const genreLower = genre.toLowerCase();
-    if (genreLower === "hk" || genreLower === "cn") {
+    if (isRegionalCategory(genreLower)) {
       if (!TMDB_API_KEY) return res.json({ results: [] });
       try {
         const results = await fetchTrendingRegion("movie", TMDB_API_KEY, genreLower);
@@ -116,7 +155,7 @@ async function startServer() {
   app.get("/api/tmdb/trending/tv", async (req, res) => {
     const genre = req.query.genre ? String(req.query.genre).trim() : "";
     const genreLower = genre.toLowerCase();
-    if (genreLower === "hk" || genreLower === "cn") {
+    if (isRegionalCategory(genreLower)) {
       if (!TMDB_API_KEY) return res.json({ results: [] });
       try {
         const results = await fetchTrendingRegion("tv", TMDB_API_KEY, genreLower);
@@ -160,12 +199,29 @@ async function startServer() {
     id: string,
     res: express.Response
   ) => {
+    if (!/^\d+$/.test(id.trim())) {
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(400).json({ error: "Invalid TMDB id" });
+    }
+    if (!TMDB_API_KEY) {
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(503).json({ error: "TMDB API key not configured" });
+    }
     try {
       const data = await fetchTmdbMediaDetails(type, id, TMDB_API_KEY);
-      res.json(data);
+      if (data?.success === false) {
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(404).json({ error: "Not found" });
+      }
+      if (!data?.id) {
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(503).json({ error: "TMDB unavailable" });
+      }
+      return res.json(data);
     } catch (err) {
       console.error(err);
-      res.status(500).json({ error: "Failed to fetch from TMDB" });
+      res.setHeader("Cache-Control", "no-store");
+      return res.status(500).json({ error: "Failed to fetch from TMDB" });
     }
   };
 
@@ -184,20 +240,21 @@ async function startServer() {
         ? `first_air_date_year=${encodeURIComponent(year)}`
         : `primary_release_year=${encodeURIComponent(year)}`;
     const genreLower = genre.toLowerCase();
-    const isHk = genreLower === "hk";
-    const isCn = genreLower === "cn";
-    const isRegional = isHk || isCn;
+    const regionalCfg = isRegionalCategory(genreLower)
+      ? getRegionalCategoryConfig(genreLower, type)
+      : null;
     let genreParam = "";
-    if (isHk) {
-      genreParam = "&with_origin_country=HK";
-    } else if (isCn) {
-      genreParam = "&with_origin_country=CN%7CHK%7CTW";
+    if (regionalCfg) {
+      genreParam = `&with_origin_country=${regionalCfg.originCountry}&with_original_language=${regionalCfg.originalLanguageParam}`;
+      if (regionalCfg.withoutGenres) {
+        genreParam += `&without_genres=${encodeURIComponent(regionalCfg.withoutGenres)}`;
+      }
     } else if (genre && genre !== "all") {
       const resolvedGenre = resolveTmdbGenre(type, genre);
       genreParam = `&with_genres=${encodeURIComponent(resolvedGenre)}`;
     }
-    const minVotes = isRegional ? 1 : 3;
-    const discoverMinVotes = isRegional ? 1 : 10;
+    const minVotes = regionalCfg ? regionalCfg.filterMinVotes : 3;
+    const discoverMinVotes = regionalCfg ? regionalCfg.discoverMinVotes : 10;
     fetchTmdb(
       `/discover/${type}?sort_by=popularity.desc&vote_count.gte=${discoverMinVotes}&${yearParam}${genreParam}`,
       res,
@@ -249,7 +306,19 @@ async function startServer() {
           defaultFontFamily: "Poppins",
         },
       });
-      const pngBytes = resvg.render().asPng();
+      let pngBytes: Uint8Array;
+      let rendered: ReturnType<typeof resvg.render> | null = null;
+      try {
+        rendered = resvg.render();
+        pngBytes = rendered.asPng();
+      } finally {
+        try {
+          (rendered as any)?.free?.();
+        } catch {}
+        try {
+          (resvg as any)?.free?.();
+        } catch {}
+      }
 
       res.setHeader("Content-Type", "image/png");
       res.setHeader("Cache-Control", "public, max-age=86400");
@@ -260,8 +329,24 @@ async function startServer() {
     }
   });
 
-  // Device Sync Routes (uses in-memory fallback when Cloudflare D1 is absent)
-  const localSyncEnv = { ...process.env, allowMemoryFallback: true };
+  // Device Sync Routes (SQLite when SYNC_SQLITE_PATH is set, in-memory fallback for local dev)
+  const syncSqlitePath = (process.env.SYNC_SQLITE_PATH || "").trim();
+  const sqliteSyncDb = syncSqlitePath
+    ? await createNodeSqliteD1(syncSqlitePath)
+    : null;
+  if (sqliteSyncDb) {
+    console.log(`[sync] Using SQLite storage at ${syncSqlitePath}`);
+    const closeDb = () => {
+      try {
+        sqliteSyncDb.close();
+      } catch {}
+    };
+    process.once("SIGTERM", closeDb);
+    process.once("SIGINT", closeDb);
+  }
+  const localSyncEnv: SyncEnv = sqliteSyncDb
+    ? { ...process.env, DB: sqliteSyncDb }
+    : { ...process.env, allowMemoryFallback: true };
 
   app.post("/api/sync/code", async (req, res) => {
     try {
@@ -275,9 +360,11 @@ async function startServer() {
       res.setHeader("Cache-Control", "no-store");
       return res.status(result.status).json(result.body);
     } catch (err: any) {
+      console.error("Failed to create sync code:", err);
+      res.setHeader("Cache-Control", "no-store");
       return res
         .status(500)
-        .json({ ok: false, error: err?.message || "Failed to generate pairing code" });
+        .json({ ok: false, error: "Failed to generate pairing code" });
     }
   });
 
@@ -287,9 +374,11 @@ async function startServer() {
       res.setHeader("Cache-Control", "no-store");
       return res.status(result.status).json(result.body);
     } catch (err: any) {
+      console.error("Failed to pair sync code:", err);
+      res.setHeader("Cache-Control", "no-store");
       return res
         .status(500)
-        .json({ ok: false, error: err?.message || "Failed to pair device" });
+        .json({ ok: false, error: "Failed to pair device" });
     }
   });
 
@@ -304,9 +393,11 @@ async function startServer() {
       res.setHeader("Cache-Control", "no-store");
       return res.status(result.status).json(result.body);
     } catch (err: any) {
+      console.error("Failed to load sync state:", err);
+      res.setHeader("Cache-Control", "no-store");
       return res
         .status(500)
-        .json({ ok: false, error: err?.message || "Failed to load sync state" });
+        .json({ ok: false, error: "Failed to load sync state" });
     }
   });
 
@@ -321,19 +412,81 @@ async function startServer() {
       res.setHeader("Cache-Control", "no-store");
       return res.status(result.status).json(result.body);
     } catch (err: any) {
+      console.error("Failed to update sync state:", err);
+      res.setHeader("Cache-Control", "no-store");
       return res
         .status(500)
-        .json({ ok: false, error: err?.message || "Failed to update sync state" });
+        .json({ ok: false, error: "Failed to update sync state" });
+    }
+  });
+
+  app.get("/api/party/ice", async (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const keyId = String(process.env.CF_TURN_KEY_ID || "").trim();
+    const apiToken = String(process.env.CF_TURN_API_TOKEN || "").trim();
+    if (!keyId || !apiToken) {
+      return res.json({ iceServers: [] });
+    }
+    try {
+      const ttl = 7200;
+      const upstream = await fetch(
+        `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(
+          keyId
+        )}/credentials/generate-ice-servers`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiToken}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ ttl }),
+          signal: AbortSignal.timeout(5000),
+        }
+      );
+      if (!upstream.ok) {
+        await upstream.body?.cancel().catch(() => {});
+        return res.json({ iceServers: [] });
+      }
+      const data: any = await upstream.json().catch(() => null);
+      const raw = Array.isArray(data?.iceServers)
+        ? data.iceServers
+        : data?.iceServers
+        ? [data.iceServers]
+        : [];
+      const iceServers = raw
+        .map((entry: any) => {
+          const rawUrls = Array.isArray(entry?.urls)
+            ? entry.urls
+            : typeof entry?.urls === "string"
+            ? [entry.urls]
+            : [];
+          const urls = rawUrls
+            .filter((u: any) => typeof u === "string")
+            .map((u: string) => u.trim())
+            .filter((u: string) => /^turns?:/i.test(u));
+          const username =
+            typeof entry?.username === "string" ? entry.username.trim() : "";
+          const credential =
+            typeof entry?.credential === "string" ? entry.credential.trim() : "";
+          return urls.length > 0 && username && credential
+            ? { urls, username, credential }
+            : null;
+        })
+        .filter(Boolean);
+      return res.json({ iceServers, ttl });
+    } catch {
+      return res.json({ iceServers: [] });
     }
   });
 
   app.get("/api/danmu", async (req, res) => {
+    const id = req.query.id ? String(req.query.id).trim() : undefined;
     const type: "movie" | "tv" = req.query.type === "tv" ? "tv" : "movie";
-    const title = req.query.title ? String(req.query.title).trim() : undefined;
-    const enTitle = req.query.enTitle
+    let title = req.query.title ? String(req.query.title).trim() : undefined;
+    let enTitle = req.query.enTitle
       ? String(req.query.enTitle).trim()
       : undefined;
-    const year = req.query.year ? String(req.query.year).trim() : undefined;
+    let year = req.query.year ? String(req.query.year).trim() : undefined;
     const parsedSeason = parseInt(String(req.query.season || ""), 10);
     const parsedEpisode = parseInt(String(req.query.episode || ""), 10);
     const season =
@@ -344,6 +497,31 @@ async function startServer() {
       Number.isFinite(parsedEpisode) && parsedEpisode > 0
         ? parsedEpisode
         : undefined;
+
+    if (id && /^\d+$/.test(id) && TMDB_API_KEY) {
+      try {
+        const meta = await getTmdbCandidateMetadata(type, id, TMDB_API_KEY);
+        const canonicalEn =
+          meta.primaryEnTitle ||
+          meta.candidateTitles.find(
+            (t) => /[a-z]/i.test(t) && !/[\u4e00-\u9fff]/.test(t)
+          );
+        const canonicalTitle =
+          meta.primaryZhTitle || meta.primaryTitles?.[0] || canonicalEn;
+        if (canonicalTitle || canonicalEn) {
+          title = canonicalTitle;
+          enTitle = canonicalEn;
+          const seasonYear =
+            type === "tv" && season
+              ? meta.seasons?.find((s) => s.seasonNumber === season)?.airYear
+              : undefined;
+          year =
+            (seasonYear ? String(seasonYear) : undefined) ||
+            meta.releaseYear ||
+            year;
+        }
+      } catch {}
+    }
 
     const danmuApiUrl = getDanmuApiUrl(process.env);
     if (!danmuApiUrl) {

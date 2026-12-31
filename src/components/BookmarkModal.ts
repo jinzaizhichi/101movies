@@ -1,10 +1,11 @@
 import { t } from "../i18n";
 import { icons } from "../icons";
+import { GUIDE_HOST, GUIDE_URL } from "../siteConfig";
 import { copyTextWithFallback, escapeHtml } from "../utils";
 import { shouldShowDomainMoveCard } from "./DomainMoveCard";
 
-export const BOOKMARK_PAGE_HOST = "101go.pages.dev";
-export const BOOKMARK_PAGE_URL = "https://101go.pages.dev";
+export const BOOKMARK_PAGE_HOST = GUIDE_HOST;
+export const BOOKMARK_PAGE_URL = GUIDE_URL;
 export const GUIDE_MODAL_DISMISSED_KEY = "guide_modal_dismissed";
 
 let dismissedInSession = false;
@@ -195,6 +196,8 @@ export function openBookmarkModal(
     (e: KeyboardEvent) => {
       if (
         e.key === "Escape" ||
+        e.key === "BrowserBack" ||
+        e.key === "GoBack" ||
         e.keyCode === 10009 ||
         e.key === "XF86Back"
       ) {
@@ -203,7 +206,7 @@ export function openBookmarkModal(
         handleClose();
       }
     },
-    { signal }
+    { capture: true, signal }
   );
 
   requestAnimationFrame(() => {

@@ -1,12 +1,155 @@
+import { appendApiToken, maybeReloadForStaleApiToken } from "./api";
 import { isDesktopPointerEnvironment } from "./utils";
 
 const VENDOR_SCRIPT_URL = "/vendor/trystero-mqtt-0.27.0.min.js";
 const APP_ID = "101movies-watch-party-v1";
 const PASSWORD_PREFIX = "101movies-wp-v1:";
 const SESSION_KEY = "wp_session_v1";
+const METRIC_SESSION_KEY = "wp_m_v1";
+const METRIC_MAX_STORED_ROOMS = 4;
+const METRIC_ENTRY_TTL_MS = 6 * 60 * 60 * 1000;
 const DEBUG_SESSION_KEY = "wp_debug_v1";
+
+// Zero-Worker static milestone pings (/wp-m/*.txt).
+// Note: d5m / d30m / d60m fire PER PARTICIPANT (both Host and Guest) while connected
+// with >= 1 peer, pairing with conn-host + conn-guest (total connected participants).
+// conn-host alone counts unique 2+ person rooms; 1 + conn-guest / conn-host gives avg room size.
+type WatchPartyMetricName =
+  | "create"
+  | "join"
+  | "conn-host"
+  | "conn-guest"
+  | "d5m"
+  | "d30m"
+  | "d60m"
+  | "err-timeout"
+  | "err-full"
+  | "err-join"
+  | "err-load";
+
+const CONNECTED_DURATION_MILESTONES: ReadonlyArray<{
+  name: WatchPartyMetricName;
+  ms: number;
+}> = [
+  { name: "d5m", ms: 5 * 60_000 },
+  { name: "d30m", ms: 30 * 60_000 },
+  { name: "d60m", ms: 60 * 60_000 },
+];
+
+interface StoredMetricEntry {
+  fired: string[];
+  connectedMs: number;
+  updatedAt: number;
+}
+
+function readMetricStore(): Record<string, StoredMetricEntry> {
+  const out: Record<string, StoredMetricEntry> = {};
+  if (typeof window === "undefined") return out;
+  try {
+    const raw = window.sessionStorage?.getItem(METRIC_SESSION_KEY);
+    if (!raw) return out;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return out;
+    const now = Date.now();
+    for (const [code, val] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!/^\d{6}$/.test(code) || !val || typeof val !== "object" || Array.isArray(val)) {
+        continue;
+      }
+      const obj = val as Record<string, unknown>;
+      const updatedAt =
+        typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt)
+          ? obj.updatedAt
+          : 0;
+      if (updatedAt <= 0 || now - updatedAt > METRIC_ENTRY_TTL_MS) {
+        continue;
+      }
+      const fired = Array.isArray(obj.fired)
+        ? obj.fired.filter((x): x is string => typeof x === "string")
+        : [];
+      const connectedMs =
+        typeof obj.connectedMs === "number" && Number.isFinite(obj.connectedMs) && obj.connectedMs >= 0
+          ? obj.connectedMs
+          : 0;
+      out[code] = { fired, connectedMs, updatedAt };
+    }
+  } catch {}
+  return out;
+}
+
+function writeMetricStore(store: Record<string, StoredMetricEntry>): void {
+  if (typeof window === "undefined") return;
+  try {
+    const now = Date.now();
+    const entries = Object.entries(store)
+      .filter(([code, e]) => /^\d{6}$/.test(code) && e && now - e.updatedAt <= METRIC_ENTRY_TTL_MS)
+      .sort((a, b) => b[1].updatedAt - a[1].updatedAt)
+      .slice(0, METRIC_MAX_STORED_ROOMS);
+    const trimmed: Record<string, StoredMetricEntry> = {};
+    for (const [code, e] of entries) {
+      trimmed[code] = e;
+    }
+    window.sessionStorage?.setItem(METRIC_SESSION_KEY, JSON.stringify(trimmed));
+  } catch {}
+}
+
+function sendWatchPartyMetric(name: WatchPartyMetricName): void {
+  if (typeof window === "undefined" || typeof fetch !== "function") return;
+  try {
+    const nonce = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    void fetch(`/wp-m/${name}.txt?_=${nonce}`, {
+      method: "GET",
+      cache: "no-store",
+      credentials: "omit",
+      keepalive: true,
+    }).catch(() => {});
+  } catch {}
+}
+
+function fireRoomMetricOnce(
+  roomCode: string,
+  name: WatchPartyMetricName,
+  exclusiveWith?: WatchPartyMetricName
+): void {
+  if (!/^\d{6}$/.test(roomCode)) return;
+  const store = readMetricStore();
+  const entry: StoredMetricEntry = store[roomCode] || {
+    fired: [],
+    connectedMs: 0,
+    updatedAt: Date.now(),
+  };
+  if (
+    entry.fired.indexOf(name) >= 0 ||
+    (exclusiveWith && entry.fired.indexOf(exclusiveWith) >= 0)
+  ) {
+    return;
+  }
+  entry.fired.push(name);
+  entry.updatedAt = Date.now();
+  store[roomCode] = entry;
+  writeMetricStore(store);
+  sendWatchPartyMetric(name);
+}
+
+function mapErrorCodeToMetric(
+  errorCode: WatchPartyErrorCode
+): WatchPartyMetricName | null {
+  switch (errorCode) {
+    case "timeout":
+      return "err-timeout";
+    case "room-full":
+      return "err-full";
+    case "join-failed":
+      return "err-join";
+    case "load-failed":
+      return "err-load";
+    default:
+      return null;
+  }
+}
 const MAX_ROOM_USERS = 8;
-const GUEST_CONNECT_TIMEOUT_MS = 12_000;
+const GUEST_CONNECT_TIMEOUT_MS = 20_000;
+const TURN_FETCH_TIMEOUT_MS = 3_500;
+const MAX_TURN_CACHE_MS = 6 * 60 * 60 * 1000;
 const HEARTBEAT_INTERVAL_MS = 2_500;
 const SEEK_DEBOUNCE_MS = 120;
 const CLOCK_SYNC_INTERVAL_MS = 15_000;
@@ -33,9 +176,9 @@ const RELAY_URLS = [
 ];
 
 const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
+  { urls: "stun:stun.chat.bilibili.com:3478" },
+  { urls: "stun:stun.douyucdn.cn:18000" },
   { urls: "stun:stun.cloudflare.com:3478" },
-  { urls: "stun:stun.qq.com:3478" },
-  { urls: "stun:stun.miwifi.com:3478" },
 ];
 
 export interface TurnServerConfig {
@@ -222,6 +365,124 @@ let vendorLoadPromise: Promise<TrysteroMqttGlobal | null> | null = null;
 
 // Extensible hook for future TURN servers if strict Symmetric NAT / CGNAT users need relay fallback
 let customTurnConfig: TurnServerConfig[] = [];
+let cachedTurnServers: TurnServerConfig[] = [];
+let cachedTurnExpiresAt = 0;
+let turnFetchInflight: Promise<TurnServerConfig[]> | null = null;
+
+function sanitizeTurnServers(raw: unknown): TurnServerConfig[] {
+  if (!Array.isArray(raw)) return [];
+  const out: TurnServerConfig[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const obj = item as Record<string, unknown>;
+    const rawUrls = Array.isArray(obj.urls)
+      ? obj.urls
+      : typeof obj.urls === "string"
+      ? [obj.urls]
+      : [];
+    const urls = rawUrls
+      .filter((u): u is string => typeof u === "string")
+      .map((u) => u.trim())
+      .filter((u) => /^turns?:/i.test(u));
+    const username =
+      typeof obj.username === "string" ? obj.username.trim() : "";
+    const credential =
+      typeof obj.credential === "string" ? obj.credential.trim() : "";
+    if (urls.length > 0 && username && credential) {
+      out.push({ urls, username, credential });
+    }
+  }
+  return out;
+}
+
+const TURN_SESSION_CACHE_KEY = "wp_turn_cache_v1";
+
+function readTurnSessionCache(): TurnServerConfig[] {
+  try {
+    const raw = window.sessionStorage?.getItem(TURN_SESSION_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as { servers?: unknown; expiresAt?: unknown };
+    const expiresAt = typeof parsed?.expiresAt === "number" ? parsed.expiresAt : 0;
+    if (Date.now() >= expiresAt) {
+      window.sessionStorage?.removeItem(TURN_SESSION_CACHE_KEY);
+      return [];
+    }
+    const servers = sanitizeTurnServers(parsed?.servers);
+    if (servers.length > 0) {
+      cachedTurnServers = servers;
+      cachedTurnExpiresAt = expiresAt;
+      return servers;
+    }
+  } catch {}
+  return [];
+}
+
+function writeTurnSessionCache(servers: TurnServerConfig[], expiresAt: number): void {
+  try {
+    window.sessionStorage?.setItem(
+      TURN_SESSION_CACHE_KEY,
+      JSON.stringify({ servers, expiresAt })
+    );
+  } catch {}
+}
+
+function fetchWatchPartyTurnServers(): Promise<TurnServerConfig[]> {
+  if (typeof window === "undefined" || typeof fetch !== "function") {
+    return Promise.resolve([]);
+  }
+  if (cachedTurnServers.length > 0 && Date.now() < cachedTurnExpiresAt) {
+    return Promise.resolve(cachedTurnServers);
+  }
+  const sessionCached = readTurnSessionCache();
+  if (sessionCached.length > 0) {
+    return Promise.resolve(sessionCached);
+  }
+  if (turnFetchInflight) {
+    return turnFetchInflight;
+  }
+
+  const controller =
+    typeof AbortController === "function" ? new AbortController() : null;
+  const timer = controller
+    ? setTimeout(() => {
+        try {
+          controller.abort();
+        } catch {}
+      }, TURN_FETCH_TIMEOUT_MS)
+    : null;
+
+  turnFetchInflight = fetch(
+    appendApiToken("/api/party/ice"),
+    controller ? { signal: controller.signal } : undefined
+  )
+    .then(async (res) => {
+      if (res.status === 403) {
+        maybeReloadForStaleApiToken(res, "/api/party/ice");
+        return [];
+      }
+      if (!res.ok) return [];
+      const data = await res.json().catch(() => null);
+      const servers = sanitizeTurnServers(data?.iceServers);
+      if (servers.length > 0) {
+        const ttlSec =
+          typeof data?.ttl === "number" && Number.isFinite(data.ttl) && data.ttl > 0
+            ? data.ttl
+            : 3600;
+        cachedTurnServers = servers;
+        cachedTurnExpiresAt =
+          Date.now() + Math.min(ttlSec * 750, 5_400_000, MAX_TURN_CACHE_MS);
+        writeTurnSessionCache(servers, cachedTurnExpiresAt);
+      }
+      return servers;
+    })
+    .catch(() => [])
+    .finally(() => {
+      if (timer !== null) clearTimeout(timer);
+      turnFetchInflight = null;
+    });
+
+  return turnFetchInflight;
+}
 
 export function setWatchPartyTurnConfig(servers: TurnServerConfig[]): void {
   customTurnConfig = Array.isArray(servers) ? servers.slice() : [];
@@ -652,6 +913,7 @@ class WatchPartyController {
   private hostPeerId: string | null = null;
   private knownHostToken = "";
   private rejectedPeerIds = new Set<string>();
+  private failedHandoffPeers = new Set<string>();
   private explicitHostLeavePeerId: string | null = null;
   private handoffNotice: WatchPartyHandoffNotice = null;
   private handoffNoticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -703,6 +965,8 @@ class WatchPartyController {
   private listeners = new Set<WatchPartyListener>();
   private lifecycleBound = false;
   private activeJoinGen = 0;
+  private metricTimer: ReturnType<typeof setTimeout> | null = null;
+  private metricConnectedSinceMs: number | null = null;
 
   constructor() {
     this.bindWindowLifecycle();
@@ -712,6 +976,7 @@ class WatchPartyController {
     if (this.lifecycleBound || typeof window === "undefined") return;
     this.lifecycleBound = true;
     const onLeavePage = () => {
+      this.pauseMetricTimer();
       if (this.room) {
         try {
           void this.room.leave();
@@ -722,6 +987,14 @@ class WatchPartyController {
     };
     window.addEventListener("pagehide", onLeavePage);
     window.addEventListener("beforeunload", onLeavePage);
+    window.addEventListener("pageshow", (ev: PageTransitionEvent) => {
+      if (ev.persisted && !this.room && readStoredSession()) {
+        this.resetRoomState();
+        this.role = "idle";
+        this.emit("role-change");
+        this.maybeAutoRejoinFromSession();
+      }
+    });
   }
 
   setNavigator(nav: (path: string, opts?: { replace?: boolean }) => void): void {
@@ -985,7 +1258,106 @@ class WatchPartyController {
     this.hostStateProvider = provider;
   }
 
+  private isActivelyConnectedForMetrics(): boolean {
+    if (!this.roomCode) return false;
+    if (this.role === "host") return this.peerIds.size > 0;
+    if (this.role === "guest") {
+      return this.hostPeerId !== null && !this.hostDisconnected && this.peerIds.size > 0;
+    }
+    return false;
+  }
+
+  private flushConnectedMetricElapsed(): number {
+    if (!/^\d{6}$/.test(this.roomCode)) return 0;
+    const store = readMetricStore();
+    const entry: StoredMetricEntry = store[this.roomCode] || {
+      fired: [],
+      connectedMs: 0,
+      updatedAt: Date.now(),
+    };
+    if (this.metricConnectedSinceMs !== null) {
+      entry.connectedMs += Math.max(0, Date.now() - this.metricConnectedSinceMs);
+      this.metricConnectedSinceMs = Date.now();
+    }
+    entry.updatedAt = Date.now();
+    store[this.roomCode] = entry;
+    writeMetricStore(store);
+    return entry.connectedMs;
+  }
+
+  private pauseMetricTimer(): void {
+    if (this.metricTimer !== null) {
+      clearTimeout(this.metricTimer);
+      this.metricTimer = null;
+    }
+    if (this.metricConnectedSinceMs !== null && this.roomCode) {
+      this.flushConnectedMetricElapsed();
+    }
+    this.metricConnectedSinceMs = null;
+  }
+
+  private scheduleNextDurationMilestone(gen: number): void {
+    if (this.metricTimer !== null) {
+      clearTimeout(this.metricTimer);
+      this.metricTimer = null;
+    }
+    if (gen !== this.activeJoinGen || !this.isActivelyConnectedForMetrics()) {
+      return;
+    }
+    const store = readMetricStore();
+    const entry = store[this.roomCode] || {
+      fired: [],
+      connectedMs: 0,
+      updatedAt: Date.now(),
+    };
+    const liveDelta =
+      this.metricConnectedSinceMs !== null
+        ? Math.max(0, Date.now() - this.metricConnectedSinceMs)
+        : 0;
+    const elapsedMs = entry.connectedMs + liveDelta;
+
+    for (let i = 0; i < CONNECTED_DURATION_MILESTONES.length; i++) {
+      const milestone = CONNECTED_DURATION_MILESTONES[i];
+      if (entry.fired.indexOf(milestone.name) >= 0) continue;
+      if (elapsedMs >= milestone.ms) {
+        fireRoomMetricOnce(this.roomCode, milestone.name);
+        continue;
+      }
+      const remainingMs = Math.max(250, milestone.ms - elapsedMs);
+      this.metricTimer = setTimeout(() => {
+        this.metricTimer = null;
+        if (gen !== this.activeJoinGen || !this.isActivelyConnectedForMetrics()) {
+          return;
+        }
+        this.flushConnectedMetricElapsed();
+        this.scheduleNextDurationMilestone(gen);
+      }, remainingMs);
+      return;
+    }
+  }
+
+  private syncMetricConnectionState(gen = this.activeJoinGen): void {
+    if (gen !== this.activeJoinGen) {
+      this.pauseMetricTimer();
+      return;
+    }
+    if (this.isActivelyConnectedForMetrics()) {
+      if (this.role === "host") {
+        fireRoomMetricOnce(this.roomCode, "conn-host", "conn-guest");
+      } else if (this.role === "guest") {
+        fireRoomMetricOnce(this.roomCode, "conn-guest", "conn-host");
+      }
+      if (this.metricConnectedSinceMs === null) {
+        this.metricConnectedSinceMs = Date.now();
+      }
+      this.scheduleNextDurationMilestone(gen);
+    } else {
+      this.pauseMetricTimer();
+    }
+  }
+
   private clearTimers(): void {
+    this.pauseMetricTimer();
     if (this.connectTimeoutTimer !== null) {
       clearTimeout(this.connectTimeoutTimer);
       this.connectTimeoutTimer = null;
@@ -1050,6 +1422,7 @@ class WatchPartyController {
     this.peerReactTimestamps.clear();
     this.localReactTimestamps = [];
     this.rejectedPeerIds.clear();
+    this.failedHandoffPeers.clear();
     this.hostPeerId = null;
     this.knownHostToken = "";
     this.hostEpoch = 0;
@@ -1064,6 +1437,7 @@ class WatchPartyController {
     this.lastHardSeekSeq = -1;
     this.lastAppliedRateSeq = -1;
     this.lastAcceptedHostSeq = -1;
+    this.lastNominalHostRate = 1;
   }
 
   async createRoom(opts?: {
@@ -1083,7 +1457,7 @@ class WatchPartyController {
       typeof opts?.resumeHostEpoch === "number" && Number.isInteger(opts.resumeHostEpoch) && opts.resumeHostEpoch >= 0
         ? opts.resumeHostEpoch
         : 0;
-    return this.enterRoom("host", code, token, joinedAt, hostEpoch);
+    return this.enterRoom("host", code, token, joinedAt, hostEpoch, Boolean(opts?.resumeCode));
   }
 
   async joinRoom(rawCode: string): Promise<boolean> {
@@ -1091,7 +1465,7 @@ class WatchPartyController {
     const code = String(rawCode || "").replace(/\D/g, "").slice(0, 6);
     if (!/^\d{6}$/.test(code)) return false;
     this.lastJoinCode = code;
-    return this.enterRoom("guest", code, "", Date.now());
+    return this.enterRoom("guest", code, "", Date.now(), 0, false);
   }
 
   async retryLastJoin(): Promise<boolean> {
@@ -1113,13 +1487,19 @@ class WatchPartyController {
       });
     } else {
       this.lastJoinCode = saved.roomCode;
-      void this.enterRoom("guest", saved.roomCode, "", saved.joinedAt, saved.hostEpoch ?? 0);
+      void this.enterRoom("guest", saved.roomCode, "", saved.joinedAt, saved.hostEpoch ?? 0, true);
     }
   }
 
   leaveRoom(errorCode: WatchPartyErrorCode = null): void {
     this.activeJoinGen++;
     const prevRole = this.role;
+    if (errorCode !== null) {
+      const errMetric = mapErrorCodeToMetric(errorCode);
+      if (errMetric) {
+        sendWatchPartyMetric(errMetric);
+      }
+    }
     if (
       prevRole === "host" &&
       errorCode === null &&
@@ -1164,7 +1544,8 @@ class WatchPartyController {
     code: string,
     hostToken: string,
     joinedAt: number,
-    hostEpoch = 0
+    hostEpoch = 0,
+    isResume = false
   ): Promise<boolean> {
     const gen = ++this.activeJoinGen;
     this.resetRoomState();
@@ -1179,9 +1560,15 @@ class WatchPartyController {
     this.hostDisconnected = false;
     this.hostState = null;
     this.hostSeq = 0;
+    if (!isResume) {
+      fireRoomMetricOnce(code, role === "host" ? "create" : "join");
+    }
     this.emit("role-change");
 
-    const mod = await loadTrysteroMqtt();
+    const [mod, fetchedTurnServers] = await Promise.all([
+      loadTrysteroMqtt(),
+      fetchWatchPartyTurnServers(),
+    ]);
     if (gen !== this.activeJoinGen) return false;
     if (!mod || typeof mod.joinRoom !== "function") {
       this.leaveRoom("load-failed");
@@ -1206,6 +1593,7 @@ class WatchPartyController {
     const rtcConfig: RTCConfiguration = {
       iceServers: DEFAULT_ICE_SERVERS,
     };
+    const mergedTurnConfig = [...fetchedTurnServers, ...customTurnConfig];
     const joinConfig: Record<string, unknown> = {
       appId: APP_ID,
       password: `${PASSWORD_PREFIX}${code}`,
@@ -1217,8 +1605,19 @@ class WatchPartyController {
       },
       rtcConfig,
     };
-    if (customTurnConfig.length > 0) {
-      joinConfig.turnConfig = customTurnConfig;
+    if (mergedTurnConfig.length > 0) {
+      joinConfig.turnConfig = mergedTurnConfig;
+      const sanitizedUrls: string[] = [];
+      for (const s of mergedTurnConfig) {
+        if (Array.isArray(s.urls)) {
+          for (const u of s.urls) sanitizedUrls.push(u);
+        } else {
+          sanitizedUrls.push(s.urls);
+        }
+      }
+      debugLog("Loaded TURN relays:", mergedTurnConfig.length, sanitizedUrls);
+    } else {
+      debugLog("No TURN relays configured; using STUN-only ICE");
     }
 
     let room: TrysteroRoom;
@@ -1325,6 +1724,7 @@ class WatchPartyController {
       }
 
       this.peerIds.add(peerId);
+      this.syncMetricConnectionState(gen);
       if (!this.peersMeta.has(peerId)) {
         this.peersMeta.set(peerId, {
           peerId,
@@ -1380,6 +1780,7 @@ class WatchPartyController {
 
       if (this.explicitHostLeavePeerId === peerId) {
         this.explicitHostLeavePeerId = null;
+        this.syncMetricConnectionState(gen);
         return;
       }
 
@@ -1388,6 +1789,7 @@ class WatchPartyController {
         this.hostPeerId = null;
         this.hostDisconnected = true;
         this.connecting = false;
+        this.syncMetricConnectionState(gen);
         this.emit("host-disconnected");
         if (this.hostHandoffTimer !== null) {
           clearTimeout(this.hostHandoffTimer);
@@ -1396,10 +1798,11 @@ class WatchPartyController {
           this.hostHandoffTimer = null;
           if (gen !== this.activeJoinGen) return;
           if (this.role === "guest" && this.hostDisconnected && this.hostPeerId === null) {
-            this.promoteNextHost(droppedHostId, "timeout");
+            this.promoteNextHost(droppedHostId, "timeout", gen);
           }
         }, HOST_HANDOFF_GRACE_MS);
       } else if (hadPeer) {
+        this.syncMetricConnectionState(gen);
         this.emit("peers-change");
       }
     });
@@ -1503,16 +1906,26 @@ class WatchPartyController {
             clearTimeout(this.hostHandoffTimer);
             this.hostHandoffTimer = null;
           }
+          const wasDisconnected = this.hostDisconnected;
+          const prevHostPeerId = this.hostPeerId;
           if (isSupersedingEpoch) {
             this.knownHostEpoch = msgEpoch;
             this.knownHostToken = msg.hostToken || "";
+            if (this.roomCode) {
+              saveStoredSession({
+                roomCode: this.roomCode,
+                role: "guest",
+                hostToken: "",
+                joinedAt: this.joinedAt,
+                hostEpoch: this.knownHostEpoch,
+              });
+            }
           } else if (msg.hostToken && (isFirstHost || isReclaimingHost || beatsCurrentHost)) {
             this.knownHostToken = msg.hostToken;
           }
-          const wasDisconnected = this.hostDisconnected;
-          const prevHostPeerId = this.hostPeerId;
           this.hostPeerId = peerId;
           this.hostDisconnected = false;
+          this.failedHandoffPeers.clear();
           this.connecting = false;
           if (this.connectTimeoutTimer !== null) {
             clearTimeout(this.connectTimeoutTimer);
@@ -1530,6 +1943,15 @@ class WatchPartyController {
           if (wasDisconnected) {
             debugLog("Host reclaimed room via hostToken:", peerId);
           }
+          if (
+            isSupersedingEpoch &&
+            (prevHostPeerId !== null || wasDisconnected) &&
+            prevHostPeerId !== peerId
+          ) {
+            this.setHandoffNotice("switched");
+            this.emit("host-handoff");
+          }
+          this.syncMetricConnectionState(gen);
           this.emit("host-connected");
         }
       }
@@ -1596,7 +2018,7 @@ class WatchPartyController {
       this.explicitHostLeavePeerId = peerId;
       this.peerIds.delete(peerId);
       this.peersMeta.delete(peerId);
-      this.promoteNextHost(peerId, "explicit-leave");
+      this.promoteNextHost(peerId, "explicit-leave", gen);
     });
 
     this.clockQueryAction.onMessage((raw, { peerId }) => {
@@ -1710,6 +2132,7 @@ class WatchPartyController {
     this.bestRttMs = null;
     this.bestRttAtMs = 0;
     this.hostDisconnected = false;
+    this.failedHandoffPeers.clear();
     this.connecting = false;
     saveStoredSession({
       roomCode: this.roomCode,
@@ -1726,19 +2149,27 @@ class WatchPartyController {
     }
     this.sendClockQueryToHost();
     this.setHandoffNotice("switched");
+    this.syncMetricConnectionState(this.activeJoinGen);
     this.emit("role-change");
   }
 
-  private promoteNextHost(departedHostPeerId: string, reason: "explicit-leave" | "timeout"): void {
+  private promoteNextHost(
+    departedHostPeerId: string,
+    reason: "explicit-leave" | "timeout",
+    gen = this.activeJoinGen
+  ): void {
     if (this.hostHandoffTimer !== null) {
       clearTimeout(this.hostHandoffTimer);
       this.hostHandoffTimer = null;
+    }
+    if (departedHostPeerId) {
+      this.failedHandoffPeers.add(departedHostPeerId);
     }
     const candidates: Array<{ peerId: string; joinedAt: number }> = [
       { peerId: this.selfPeerId, joinedAt: this.joinedAt },
     ];
     this.peerIds.forEach((pid) => {
-      if (pid === departedHostPeerId) return;
+      if (this.failedHandoffPeers.has(pid)) return;
       const meta = this.peersMeta.get(pid);
       candidates.push({
         peerId: pid,
@@ -1759,6 +2190,7 @@ class WatchPartyController {
       this.hostPeerId = null;
       this.knownHostToken = "";
       this.hostDisconnected = false;
+      this.failedHandoffPeers.clear();
       this.connecting = false;
       this.lastAcceptedHostSeq = -1;
       this.lastHardSeekSeq = -1;
@@ -1819,18 +2251,29 @@ class WatchPartyController {
         }
       }
 
+      this.syncMetricConnectionState(gen);
       this.emit("role-change");
     } else {
-      this.knownHostEpoch = this.knownHostEpoch + 1;
-      this.hostPeerId = winner.peerId;
-      this.knownHostToken = "";
-      this.hostDisconnected = false;
+      // Do not prematurely bump knownHostEpoch or lock hostPeerId before the winner's hello arrives;
+      // clear current host and arm fallback timer in case the chosen winner never promotes.
+      this.hostPeerId = null;
+      this.hostDisconnected = true;
       this.connecting = false;
+      this.bestRttMs = null;
+      this.bestRttAtMs = 0;
+      this.clockOffsetMs = 0;
       this.lastAcceptedHostSeq = -1;
       this.lastHardSeekSeq = -1;
       this.lastAppliedRateSeq = -1;
-      this.setHandoffNotice("switched");
-      this.emit("host-handoff");
+      this.syncMetricConnectionState(gen);
+      this.hostHandoffTimer = setTimeout(() => {
+        this.hostHandoffTimer = null;
+        if (gen !== this.activeJoinGen) return;
+        if (this.role === "guest" && this.hostDisconnected && this.hostPeerId === null) {
+          this.promoteNextHost(winner.peerId, "timeout", gen);
+        }
+      }, HOST_HANDOFF_GRACE_MS);
+      this.emit("peers-change");
     }
   }
 
@@ -1997,8 +2440,11 @@ class WatchPartyController {
     if (!state.playing || state.buffering) {
       return Math.max(0, state.currentTime);
     }
-    const elapsedSec = Math.max(0, (Date.now() + this.clockOffsetMs - state.sentAt) / 1000);
-    return Math.max(0, state.currentTime + elapsedSec * state.playbackRate);
+    const rawElapsedSec =
+      this.bestRttMs === null
+        ? Math.min(3, Math.max(0, (Date.now() - state.sentAt) / 1000))
+        : Math.max(0, (Date.now() + this.clockOffsetMs - state.sentAt) / 1000);
+    return Math.max(0, state.currentTime + rawElapsedSec * state.playbackRate);
   }
 
   reconcileGuestVideo(
@@ -2037,10 +2483,11 @@ class WatchPartyController {
       }
       this.isNudging = false;
       const targetPaused = clampTime(state.currentTime);
+      const bypassPauseCooldown = Boolean(state.hold) || state.seq !== this.lastHardSeekSeq;
       if (
         !video.seeking &&
         !helpers.isSeekingOrPending?.() &&
-        Date.now() >= this.seekingCooldownUntilMs &&
+        (bypassPauseCooldown || Date.now() >= this.seekingCooldownUntilMs) &&
         video.readyState >= 1 &&
         Math.abs(video.currentTime - targetPaused) > DRIFT_PAUSE_SEEK_SEC
       ) {

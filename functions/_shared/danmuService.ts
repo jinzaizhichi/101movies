@@ -9,6 +9,7 @@ export interface FetchDanmuParams {
   title?: string;
   enTitle?: string;
   year?: string;
+  seriesYear?: string;
   season?: number;
   episode?: number;
   danmuApiUrl: string;
@@ -91,7 +92,18 @@ export function buildDanmuMatchFileNames(params: {
   return candidates;
 }
 
+const NEEDS_TEXT_CLEAN_RE =
+  /[\u0000-\u001f\u007f\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]|^ | $|  /;
+const EARLY_SAMPLE_THRESHOLD = 6000;
+
 export function parseDanmuColor(rawColor: unknown): string {
+  if (
+    rawColor === "16777215" ||
+    rawColor === "#ffffff" ||
+    rawColor === "#FFFFFF"
+  ) {
+    return DEFAULT_COLOR;
+  }
   if (typeof rawColor === "string") {
     const trimmed = rawColor.trim();
     if (/^#[0-9a-f]{6}$/i.test(trimmed)) {
@@ -104,6 +116,21 @@ export function parseDanmuColor(rawColor: unknown): string {
   }
   const hex = Math.floor(num).toString(16).padStart(6, "0");
   return `#${hex}`;
+}
+
+function sanitizeDanmuText(raw: unknown): string {
+  if (
+    typeof raw === "string" &&
+    raw.length > 0 &&
+    raw.length <= MAX_COMMENT_LENGTH &&
+    !NEEDS_TEXT_CLEAN_RE.test(raw)
+  ) {
+    return raw;
+  }
+  return String(raw ?? "")
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 function downsampleEvenly<T>(items: T[], limit: number): T[] {
@@ -123,69 +150,187 @@ function downsampleEvenly<T>(items: T[], limit: number): T[] {
   return out;
 }
 
+function buildDanmuTupleAtIndex(
+  rawComments: unknown[],
+  i: number
+): DanmakuTuple | null {
+  const item = rawComments[i] as { p?: unknown; m?: unknown } | null;
+  if (!item || typeof item !== "object") return null;
+
+  const rawText = sanitizeDanmuText(item.m);
+  if (!rawText || rawText.length > MAX_COMMENT_LENGTH) return null;
+
+  const pVal = item.p;
+  const pStr = typeof pVal === "string" ? pVal : String(pVal ?? "");
+  const c1 = pStr.indexOf(",");
+  const timeStr = c1 >= 0 ? pStr.slice(0, c1) : pStr;
+  const timeSec = Number(timeStr);
+  if (
+    !Number.isFinite(timeSec) ||
+    timeSec < 0 ||
+    timeSec > MAX_COMMENT_TIME_SEC
+  ) {
+    return null;
+  }
+
+  let mode = 1;
+  let color = DEFAULT_COLOR;
+  if (c1 >= 0) {
+    const c2 = pStr.indexOf(",", c1 + 1);
+    const modeStr = c2 >= 0 ? pStr.slice(c1 + 1, c2) : pStr.slice(c1 + 1);
+    // Keep only top-fixed (5) and scrolling (1); remap bottom-fixed (4) to scrolling
+    // so bottom video controls and future English subtitles remain clear.
+    mode = modeStr === "5" || Number(modeStr) === 5 ? 5 : 1;
+    if (c2 >= 0) {
+      const c3 = pStr.indexOf(",", c2 + 1);
+      const colorStr = c3 >= 0 ? pStr.slice(c2 + 1, c3) : pStr.slice(c2 + 1);
+      color = parseDanmuColor(colorStr);
+    }
+  }
+
+  return [Math.round(timeSec * 100) / 100, mode, color, rawText];
+}
+
 export function normalizeDanmuComments(
   rawComments: unknown,
   maxPerSec = 5,
   maxTotal = 3000
 ): DanmakuTuple[] {
-  if (!Array.isArray(rawComments) || rawComments.length === 0) {
+  if (
+    !Array.isArray(rawComments) ||
+    rawComments.length === 0 ||
+    maxPerSec <= 0 ||
+    maxTotal <= 0
+  ) {
     return [];
   }
 
-  const parsed: DanmakuTuple[] = [];
+  const useEarlySampling = rawComments.length > EARLY_SAMPLE_THRESHOLD;
+  const perSecCap = Math.max(
+    maxPerSec + 2,
+    Math.min(maxPerSec * 2, maxPerSec + 3)
+  );
+  const secBuckets = new Map<number, { n: number; idx: number[] }>();
+
+  // Stage 1: cheap single pass parsing only timestamp so unsorted heavy payloads
+  // can be evenly sampled per second before regex/color/string allocations.
   for (let i = 0; i < rawComments.length; i++) {
     const item = rawComments[i] as { p?: unknown; m?: unknown } | null;
     if (!item || typeof item !== "object") continue;
+    const m = item.m;
+    if (m === null || m === undefined || m === "") continue;
 
-    const rawText = String(item.m ?? "")
-      .replace(/[\u0000-\u001f\u007f]+/g, " ")
-      .replace(/\s+/g, " ")
-      .trim();
-    if (!rawText || rawText.length > MAX_COMMENT_LENGTH) continue;
-
-    const parts = String(item.p ?? "").split(",");
-    const timeSec = Number(parts[0]);
-    if (!Number.isFinite(timeSec) || timeSec < 0 || timeSec > MAX_COMMENT_TIME_SEC) {
+    const pVal = item.p;
+    const pStr = typeof pVal === "string" ? pVal : String(pVal ?? "");
+    const c1 = pStr.indexOf(",");
+    const timeStr = c1 >= 0 ? pStr.slice(0, c1) : pStr;
+    const timeSec = Number(timeStr);
+    if (
+      !Number.isFinite(timeSec) ||
+      timeSec < 0 ||
+      timeSec > MAX_COMMENT_TIME_SEC
+    ) {
       continue;
     }
 
-    const rawMode = Number(parts[1]);
-    // Keep only top-fixed (5) and scrolling (1); remap bottom-fixed (4) to scrolling
-    // so bottom video controls and future English subtitles remain clear.
-    const mode = rawMode === 5 ? 5 : 1;
-    const color = parseDanmuColor(parts[2]);
-    parsed.push([Math.round(timeSec * 100) / 100, mode, color, rawText]);
+    const roundedTime = Math.round(timeSec * 100) / 100;
+    const sec = Math.floor(roundedTime);
+    let bucket = secBuckets.get(sec);
+    if (!bucket) {
+      bucket = { n: 1, idx: [i] };
+      secBuckets.set(sec, bucket);
+      continue;
+    }
+
+    bucket.n++;
+    if (!useEarlySampling || bucket.idx.length < perSecCap) {
+      bucket.idx.push(i);
+    } else {
+      // Deterministic Murmur3 fmix32 reservoir sampling across the entire second
+      let h = (bucket.n ^ Math.imul(sec + 1, 0x9e3779b1)) >>> 0;
+      h = Math.imul(h ^ (h >>> 16), 0x85ebca6b) >>> 0;
+      h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35) >>> 0;
+      const slot = ((h ^ (h >>> 16)) >>> 0) % bucket.n;
+      if (slot < perSecCap) {
+        bucket.idx[slot] = i;
+      }
+    }
   }
 
-  if (parsed.length === 0) return [];
+  if (secBuckets.size === 0) return [];
 
-  parsed.sort((a, b) => a[0] - b[0]);
-
+  // Stage 2: sort integer seconds and early-cap across timeline when still large.
+  const secs = Array.from(secBuckets.keys()).sort((a, b) => a - b);
   const bucketed: DanmakuTuple[] = [];
-  let bucketSec = -1;
-  let bucket: DanmakuTuple[] = [];
 
-  const flushBucket = () => {
-    if (bucket.length === 0) return;
-    const picked =
-      bucket.length > maxPerSec ? downsampleEvenly(bucket, maxPerSec) : bucket;
-    for (let i = 0; i < picked.length; i++) {
-      bucketed.push(picked[i]);
+  if (useEarlySampling) {
+    let totalKept = 0;
+    for (let s = 0; s < secs.length; s++) {
+      totalKept += secBuckets.get(secs[s])!.idx.length;
     }
-    bucket = [];
-  };
-
-  for (let i = 0; i < parsed.length; i++) {
-    const entry = parsed[i];
-    const sec = Math.floor(entry[0]);
-    if (sec !== bucketSec) {
-      flushBucket();
-      bucketSec = sec;
+    if (totalKept > Math.ceil(maxTotal * 1.25)) {
+      const flat: number[] = [];
+      for (let s = 0; s < secs.length; s++) {
+        const b = secBuckets.get(secs[s])!;
+        const picked =
+          b.idx.length > maxPerSec ? downsampleEvenly(b.idx, maxPerSec) : b.idx;
+        for (let j = 0; j < picked.length; j++) {
+          flat.push(picked[j]);
+        }
+      }
+      const sampledIndices = downsampleEvenly(flat, Math.ceil(maxTotal * 1.15));
+      let curSec = -1;
+      let curGroup: DanmakuTuple[] = [];
+      const flushGroup = () => {
+        if (curGroup.length === 0) return;
+        if (curGroup.length > 1) {
+          curGroup.sort((a, b) => a[0] - b[0]);
+        }
+        const picked =
+          curGroup.length > maxPerSec
+            ? downsampleEvenly(curGroup, maxPerSec)
+            : curGroup;
+        for (let j = 0; j < picked.length; j++) {
+          bucketed.push(picked[j]);
+        }
+        curGroup = [];
+      };
+      for (let j = 0; j < sampledIndices.length; j++) {
+        const tuple = buildDanmuTupleAtIndex(rawComments, sampledIndices[j]);
+        if (!tuple) continue;
+        const sec = Math.floor(tuple[0]);
+        if (sec !== curSec) {
+          flushGroup();
+          curSec = sec;
+        }
+        curGroup.push(tuple);
+      }
+      flushGroup();
+      return bucketed.length > maxTotal
+        ? downsampleEvenly(bucketed, maxTotal)
+        : bucketed;
     }
-    bucket.push(entry);
   }
-  flushBucket();
 
+  for (let s = 0; s < secs.length; s++) {
+    const idxList = secBuckets.get(secs[s])!.idx;
+    const tuples: DanmakuTuple[] = [];
+    for (let j = 0; j < idxList.length; j++) {
+      const tuple = buildDanmuTupleAtIndex(rawComments, idxList[j]);
+      if (tuple) tuples.push(tuple);
+    }
+    if (tuples.length === 0) continue;
+    if (tuples.length > 1) {
+      tuples.sort((a, b) => a[0] - b[0]);
+    }
+    const picked =
+      tuples.length > maxPerSec ? downsampleEvenly(tuples, maxPerSec) : tuples;
+    for (let j = 0; j < picked.length; j++) {
+      bucketed.push(picked[j]);
+    }
+  }
+
+  // Stage 3: final cap to maxTotal while preserving even timeline distribution.
   return bucketed.length > maxTotal
     ? downsampleEvenly(bucketed, maxTotal)
     : bucketed;
@@ -281,7 +426,7 @@ export function isSuspiciousSeasonFallback(
     .replace(/\b(?:Season|S)\s*0*1\b/gi, " ");
 
   const hasSequelHint =
-    /(?:第\s*(?:[2-9]|\d{2,}|[二两三四五六七八九十]+)\s*[季期部]|(?:Season|S)\s*0*(?:[2-9]|\d{2,})\b|[ⅡⅢⅣⅤ]|\b(?:II|III|IV|V)\b|最终季|\bFinal\b|Part\s*\.?\s*[2-9]|第\s*(?:[2-9]|[二三四五六七八九十]+)\s*部分|后篇|后半|完结篇|[\u4e00-\u9fff]篇|\s+[2-9]$)/i.test(
+    /(?:第\s*(?:[2-9]|\d{2,}|[二两三四五六七八九十]+)\s*[季期部]|\b(?:Season|S)\s*0*(?:[2-9]|\d{2,})\b|[ⅡⅢⅣⅤ]|\b(?:II|III|IV|V)\b|最终季|\bFinal\b|Part\s*\.?\s*[2-9]|第\s*(?:[2-9]|[二三四五六七八九十]+)\s*部分|后篇|后半|完结篇|[\u4e00-\u9fff]篇|\s+[2-9]$)/i.test(
       strippedFirstSeason
     );
   if (hasSequelHint) return false;
@@ -332,8 +477,18 @@ function matchesSeriesBaseTitle(coreTitle: string, queryTitle: string): boolean 
     }
   }
   const rest = coreTitle.slice(cutIdx);
-  return /^(?:$|[\s:：·・\-—～~!\?！？()（）「」『』【】第前中后完最ⅡⅢⅣⅤ0-9]|Part\b|Season\b|Final\b)/i.test(
-    rest
+  if (
+    /^(?:$|[\s:：·・\-—～~!\?！？()（）「」『』【】第前中后完最ⅡⅢⅣⅤ0-9]|Part\b|Season\b|Final\b)/i.test(
+      rest
+    )
+  ) {
+    return true;
+  }
+  const prevChar = cutIdx > 0 ? coreTitle[cutIdx - 1] : "";
+  return (
+    Boolean(prevChar) &&
+    !/[a-z0-9_]/i.test(prevChar) &&
+    /^S\s*0*\d+\b/i.test(rest)
   );
 }
 
@@ -349,7 +504,7 @@ function parseAnimeEntrySeason(coreTitle: string): {
     const n = parseCnOrAsciiNumber(zhMatch[1]);
     if (n) return { season: n, isFinal: false, isExplicit: true };
   }
-  const enMatch = coreTitle.match(/(?:Season|S)\s*0*(\d+)\b/i);
+  const enMatch = coreTitle.match(/\b(?:Season|S)\s*0*(\d+)\b/i);
   if (enMatch) {
     const n = parseInt(enMatch[1], 10);
     if (Number.isFinite(n) && n > 0) {
@@ -525,13 +680,16 @@ async function resolveSplitCourCandidate(
   try {
     const timeoutMs = Math.min(2_500, Math.max(1_200, remaining - 1_500));
     const searchUrl = `${DANDAN_SEARCH_MIRROR_URL}?path=${encodeURIComponent(
-      `/v2/search/anime?keyword=${title}`
+      `/v2/search/anime?keyword=${encodeURIComponent(title)}`
     )}`;
     const res = await fetch(searchUrl, {
       headers: { Accept: "application/json" },
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      return null;
+    }
     const json: any = await res.json();
     const animes = Array.isArray(json?.animes)
       ? (json.animes as DandanSearchAnimeEntry[])
@@ -572,6 +730,7 @@ export async function fetchDanmuForMedia(
   ): Promise<{
     result?: { data: DanmakuResponse; hadError: boolean };
     heldBest?: any;
+    suspiciousMismatch?: boolean;
     transientError?: boolean;
   }> => {
     const remainingForMatch = deadline - Date.now();
@@ -589,6 +748,7 @@ export async function fetchDanmuForMedia(
     });
 
     if (!matchRes.ok) {
+      await matchRes.body?.cancel().catch(() => {});
       return {
         transientError:
           matchRes.status >= 500 ||
@@ -611,18 +771,27 @@ export async function fetchDanmuForMedia(
 
     if (allowSuspiciousHold && params.type === "tv") {
       const matchedEp = parseMatchedEpisodeNumber(best.episodeTitle);
+      const confirmedWrongEpisode =
+        matchedEp !== null &&
+        ((seasonNum === 1 && matchedEp !== episodeNum) ||
+          (episodeNum >= 2 && matchedEp < episodeNum));
       const episodeWrappedMismatch =
         matchedEp !== null && episodeNum >= 2 && matchedEp !== episodeNum;
+      const suspiciousSeason = isSuspiciousSeasonFallback(
+        best.animeTitle,
+        seasonNum,
+        params.seriesYear || params.year,
+        params.title
+      );
       if (
+        confirmedWrongEpisode ||
         episodeWrappedMismatch ||
-        isSuspiciousSeasonFallback(
-          best.animeTitle,
-          seasonNum,
-          params.year,
-          params.title
-        )
+        suspiciousSeason
       ) {
-        return { heldBest: best };
+        return {
+          suspiciousMismatch: true,
+          ...(confirmedWrongEpisode ? {} : { heldBest: best }),
+        };
       }
     }
 
@@ -660,6 +829,7 @@ export async function fetchDanmuForMedia(
     });
 
     if (!commentRes.ok) {
+      await commentRes.body?.cancel().catch(() => {});
       return {
         transientError:
           commentRes.status >= 500 ||
@@ -694,6 +864,7 @@ export async function fetchDanmuForMedia(
 
   let hadError = false;
   let heldFallback: any = null;
+  let sawSuspiciousMismatch = false;
   const deadline = Date.now() + 13_000;
 
   for (let i = 0; i < candidates.length; i++) {
@@ -704,12 +875,15 @@ export async function fetchDanmuForMedia(
     try {
       const outcome = await fetchMatchAndComments(candidates[i], deadline, true);
       if (outcome.result) return outcome.result;
+      if (outcome.suspiciousMismatch) {
+        sawSuspiciousMismatch = true;
+      }
       if (outcome.heldBest && !heldFallback) {
         heldFallback = outcome.heldBest;
       }
       if (outcome.transientError) {
         hadError = true;
-        if (i === 0 && !heldFallback) break;
+        if (i === 0 && !sawSuspiciousMismatch) break;
       }
     } catch {
       hadError = true;
@@ -722,7 +896,8 @@ export async function fetchDanmuForMedia(
   if (
     params.type === "tv" &&
     cleanTitle &&
-    (heldFallback !== null || episodeNum >= 10 || seasonNum >= 2)
+    !(hadError && !sawSuspiciousMismatch) &&
+    (sawSuspiciousMismatch || episodeNum >= 10 || seasonNum >= 2)
   ) {
     try {
       const splitFileName = await resolveSplitCourCandidate(
@@ -738,9 +913,10 @@ export async function fetchDanmuForMedia(
           false
         );
         if (splitOutcome.result) return splitOutcome.result;
+        if (splitOutcome.transientError) hadError = true;
       }
     } catch {
-      // Fall back gracefully below
+      hadError = true;
     }
   }
 
@@ -748,6 +924,7 @@ export async function fetchDanmuForMedia(
     try {
       const fallbackOutcome = await fetchCommentsForMatch(heldFallback, deadline);
       if (fallbackOutcome.result) return fallbackOutcome.result;
+      if (fallbackOutcome.transientError) hadError = true;
     } catch {
       hadError = true;
     }

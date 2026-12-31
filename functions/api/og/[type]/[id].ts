@@ -1,4 +1,5 @@
 import { Resvg } from "@cf-wasm/resvg/workerd";
+import { buildApiCacheHeaders } from "../../../_shared/cacheHeaders";
 import { buildMovieOgSvg, extractOgCardInput } from "../../../_shared/ogCard";
 import { fetchOgMediaMetadata, getTmdbKey } from "../../../_shared/tmdb";
 
@@ -19,6 +20,7 @@ async function loadWorkerFonts(
       ? await assets.fetch(url)
       : await fetch(url);
   if (!boldRes.ok) {
+    await boldRes.body?.cancel().catch(() => {});
     throw new Error("Failed to load bundled OG font from ASSETS");
   }
 
@@ -79,13 +81,30 @@ export const onRequestGet: PagesFunction = async (context) => {
         defaultFontFamily: "Poppins",
       },
     });
-    const pngBytes = resvg.render().asPng();
+    let pngBytes: Uint8Array;
+    let rendered: ReturnType<typeof resvg.render> | null = null;
+    try {
+      rendered = resvg.render();
+      pngBytes = rendered.asPng();
+    } finally {
+      try {
+        (rendered as any)?.free?.();
+      } catch {}
+      try {
+        (resvg as any)?.free?.();
+      } catch {}
+    }
 
     const response = new Response(pngBytes, {
       status: 200,
       headers: {
         "Content-Type": "image/png",
-        "Cache-Control": `public, max-age=86400, s-maxage=${OG_IMAGE_CACHE_TTL}, stale-while-revalidate=86400`,
+        ...buildApiCacheHeaders({
+          browser: 86400,
+          edge: OG_IMAGE_CACHE_TTL,
+          swr: 86400,
+          sie: 86400,
+        }),
       },
     });
 

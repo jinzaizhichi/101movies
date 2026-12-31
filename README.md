@@ -8,16 +8,14 @@ Minimalist movie, TV, and anime site built with vanilla TypeScript and CSS. Zero
 
 ## Player Features
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/ui-player-controls.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/ui-player-controls-light.svg" />
-  <img alt="101Movies Player Controls" src="docs/ui-player-controls.svg" />
-</picture>
+<p>
+  <img src="docs/ui-player-controls.svg" width="100%" alt="101Movies Player Controls" />
+</p>
 
 * **Seek Preview**: Hover or scrub the progress bar to preview frames on desktop
+* **Skip Intro & Outro**: Set per season intro and outro markers on desktop TV shows with progress bar highlights and auto skip
 * **5.1 / 7.1 Surround**: Multichannel surround sound upmixing on desktop
-* **AI Enhance**: Real time 2× upscaling, debanding, and auto HDR on desktop
-* **Danmaku**
+* **AI Enhance**: Real time 2× upscaling, debanding, and auto HDR on desktop (HDR on supported Android devices)
 
 ## Seasons, Sources & Sync
 
@@ -75,7 +73,7 @@ Minimalist movie, TV, and anime site built with vanilla TypeScript and CSS. Zero
   <img src="docs/ui-android-tv.png" width="100%" alt="101Movies Android TV App" />
 </p>
 
-* **Lightweight**: Tiny 34 KB app for Android TV, Google TV, and TV boxes
+* **Lightweight**: Tiny 58 KB app for Android TV, Google TV, and TV boxes
 * **Remote Ready**: Full TV remote navigation
 * **Auto Updated**: Web updates appear automatically
 * **Download**: Grab [101movies-tv.apk](https://github.com/dexterchock/101movies/releases/latest/download/101movies-tv.apk) from [Releases](https://github.com/dexterchock/101movies/releases/latest) or build from [android-tv/](android-tv/)
@@ -110,6 +108,12 @@ VOD_SITES_JSON='[{"id":"example","name":"Server 1","api":"https://example.com/ap
 npm run dev
 ```
 
+## Why
+
+I have nothing against subscriptions. I was an early subscriber to Spotify back in the day and an early ChatGPT subscriber too. Both are worth it because you actually get what you pay for.
+
+Movie streaming is the opposite. Every film ends up locked behind a separate subscription, so you never really get your money's worth. That is why I built this.
+
 ## Disclaimer
 
 This repository contains only the frontend UI, metadata helpers, and player utilities. It does not host or bundle any video files or third party streaming sources.
@@ -117,6 +121,16 @@ This repository contains only the frontend UI, metadata helpers, and player util
 ## Contact
 
 For questions, feedback, or general inquiries, reach out at [email@101movies.cc](mailto:email@101movies.cc).
+
+## Support
+
+101Movies is a free, one-man project. If you'd like to help cover domain and Cloudflare hosting costs, voluntary tips are always appreciated:
+
+| Asset | Network | Address |
+| --- | --- | --- |
+| **USDT** | TRC-20 (Tron) | `TGG6LrkjxzW59abKdNn5vvxRJ1o6njz2J2` |
+| **ETH / BNB / USDT / USDC** | ERC-20, BEP-20, Arbitrum, Base, Polygon | `0xAbDc326f5181C6E2F0c9aF8606C7c3233F7e7b83` |
+| **BTC** | Bitcoin | `bc1qwfawnunt8tx09ayg9z2z7xqhnf2g49f6egfa29` |
 
 ## License
 

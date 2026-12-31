@@ -492,7 +492,10 @@ export function mountWatchPartyTrigger(opts: {
     // Automatically show popover if Guest join failed with room-full/timeout while popover was closed
     if (
       snap.role === "idle" &&
-      (snap.errorCode === "room-full" || snap.errorCode === "timeout") &&
+      (snap.errorCode === "room-full" ||
+        snap.errorCode === "timeout" ||
+        snap.errorCode === "load-failed" ||
+        snap.errorCode === "join-failed") &&
       !popoverOpen &&
       opts.variant === (window.location.pathname.startsWith("/player/") ? "player" : "browse")
     ) {
@@ -609,6 +612,8 @@ export function openWatchPartyInviteModal(code: string): { destroy: () => void }
       if (
         e.key === "Escape" ||
         e.code === "Escape" ||
+        e.key === "BrowserBack" ||
+        e.key === "GoBack" ||
         e.keyCode === 10009 ||
         e.key === "XF86Back"
       ) {
@@ -716,6 +721,8 @@ export function openGuestLeaveConfirmModal(onConfirmLeave: () => void): { destro
       if (
         e.key === "Escape" ||
         e.code === "Escape" ||
+        e.key === "BrowserBack" ||
+        e.key === "GoBack" ||
         e.keyCode === 10009 ||
         e.key === "XF86Back"
       ) {
@@ -817,6 +824,8 @@ export function showUnsupportedWatchPartyNotice(): void {
       if (
         e.key === "Escape" ||
         e.code === "Escape" ||
+        e.key === "BrowserBack" ||
+        e.key === "GoBack" ||
         e.keyCode === 10009 ||
         e.key === "XF86Back"
       ) {

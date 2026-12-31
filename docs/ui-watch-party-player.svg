@@ -18,6 +18,28 @@
       <stop offset="46%" stop-color="#000000" stop-opacity="0.72"/>
       <stop offset="100%" stop-color="#000000" stop-opacity="0.96"/>
     </linearGradient>
+    <linearGradient id="emojiFace" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#ffe169"/>
+      <stop offset="55%" stop-color="#ffc125"/>
+      <stop offset="100%" stop-color="#f09000"/>
+    </linearGradient>
+    <linearGradient id="fireOuter" x1="0.5" y1="1" x2="0.5" y2="0">
+      <stop offset="0%" stop-color="#e53935"/>
+      <stop offset="50%" stop-color="#fb6e00"/>
+      <stop offset="100%" stop-color="#ffa726"/>
+    </linearGradient>
+    <linearGradient id="fireInner" x1="0.5" y1="1" x2="0.5" y2="0">
+      <stop offset="0%" stop-color="#ffab00"/>
+      <stop offset="65%" stop-color="#ffe042"/>
+      <stop offset="100%" stop-color="#fff59d"/>
+    </linearGradient>
+    <linearGradient id="tearGrad" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#7dd3fc"/>
+      <stop offset="100%" stop-color="#0284c7"/>
+    </linearGradient>
+    <filter id="emojiShadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
   </defs>
 
   <g clip-path="url(#wpPlayerClip)">
@@ -48,39 +70,49 @@
     <circle cx="335.5" cy="30" r="3.5" fill="#4ade80"/>
     <text x="346.5" y="34.5" fill="#ffffff" font-family="system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="12" font-weight="600">Synced</text>
 
-    <!-- Floating Live Reactions Across Upper Video Area -->
-    <!-- Floating Fire -->
-    <line x1="142" y1="96" x2="184" y2="96" stroke="rgba(255,255,255,0.24)" stroke-width="1.3" stroke-linecap="round" stroke-dasharray="3 4.5"/>
-    <circle cx="115" cy="96" r="20" fill="rgba(18,18,18,0.74)" stroke="rgba(255,255,255,0.22)" stroke-width="1"/>
-    <g transform="translate(103 84) scale(1)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M12 2.5c2.2 3.1 6.5 6.2 6.5 11.1a6.5 6.5 0 0 1-13 0c0-2.6 1.2-4.6 2.6-6 .2 1.8 1 2.9 2 3.2C9.8 8.3 10.6 5.2 12 2.5Z"/>
+    <!-- Floating Colorful Vector Emojis (bare emojis matching live .wp-react-float) -->
+    <!-- 1. Floating Fire -->
+    <line x1="138" y1="98" x2="180" y2="98" stroke="rgba(255,255,255,0.22)" stroke-width="1.3" stroke-linecap="round" stroke-dasharray="3 4.5"/>
+    <g transform="translate(97 78) scale(1.18)" filter="url(#emojiShadow)">
+      <path d="M16 2c.6 4.4 4.2 7.2 7.1 11.1 2.2 3 2.9 6.1 2.4 9.1C24.4 28.4 20.6 32 16 32s-8.4-3.6-9.5-9.8c-.5-2.7.2-5.4 1.8-7.6.2 2.2 1.2 3.8 2.8 4.4C10 14.3 12 7.6 16 2Z" fill="url(#fireOuter)"/>
+      <path d="M16.4 13.6c1.5 2.4 3.4 4.4 4.1 7.1.8 2.9-.1 6.1-2.1 7.8-1 .9-2.2 1.3-3.4 1.3-2.5 0-4.7-1.9-5-4.7-.2-2 .7-4 2.2-5.4.1 1 .5 1.8 1.2 2.2.2-2.8 1.2-5.9 3-8.3Z" fill="url(#fireInner)"/>
     </g>
 
-    <!-- Floating Laugh -->
-    <line x1="286" y1="78" x2="334" y2="78" stroke="rgba(255,255,255,0.24)" stroke-width="1.3" stroke-linecap="round" stroke-dasharray="3 4.5"/>
-    <circle cx="258" cy="78" r="20" fill="rgba(18,18,18,0.74)" stroke="rgba(255,255,255,0.22)" stroke-width="1"/>
-    <g transform="translate(246 66) scale(1)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-      <circle cx="12" cy="12" r="9.5"/>
-      <path d="M7.5 13.5h9a4.5 4.5 0 0 1-9 0Z"/>
-      <path d="m7.5 9.8 2.2-1.2"/>
-      <path d="m16.5 9.8-2.2-1.2"/>
+    <!-- 2. Floating Laugh (Tears of Joy) -->
+    <line x1="283" y1="79" x2="332" y2="79" stroke="rgba(255,255,255,0.22)" stroke-width="1.3" stroke-linecap="round" stroke-dasharray="3 4.5"/>
+    <g transform="translate(242 60) scale(1.18)" filter="url(#emojiShadow)">
+      <circle cx="16" cy="16" r="14" fill="url(#emojiFace)"/>
+      <!-- Happy curved eyes -->
+      <path d="M7.8 12.6c1.3-2 3.6-2 4.9 0" fill="none" stroke="#5b3410" stroke-width="1.9" stroke-linecap="round"/>
+      <path d="M19.3 12.6c1.3-2 3.6-2 4.9 0" fill="none" stroke="#5b3410" stroke-width="1.9" stroke-linecap="round"/>
+      <!-- Open laugh mouth with teeth & tongue -->
+      <path d="M8.5 16.5h15c0 5-3.2 8.8-7.5 8.8s-7.5-3.8-7.5-8.8Z" fill="#5b2210"/>
+      <path d="M9.6 17h12.8c-.2 1.4-.9 2.3-1.6 2.3H11.2c-.7 0-1.4-.9-1.6-2.3Z" fill="#ffffff"/>
+      <path d="M12.2 23.6c1.1-1.3 2.4-1.8 3.8-1.8s2.7.5 3.8 1.8c-1.1 1-2.4 1.5-3.8 1.5s-2.7-.5-3.8-1.5Z" fill="#f06292"/>
+      <!-- Flying blue tears -->
+      <path d="M6.4 14.3c-1.7.7-4.5 2.7-5 4.8-.3 1.4.8 2.6 2.2 2.2 1.8-.5 3.2-3.4 3.5-5.6.1-.8-.1-1.7-.7-1.4Z" fill="url(#tearGrad)"/>
+      <path d="M25.6 14.3c1.7.7 4.5 2.7 5 4.8.3 1.4-.8 2.6-2.2 2.2-1.8-.5-3.2-3.4-3.5-5.6-.1-.8.1-1.7.7-1.4Z" fill="url(#tearGrad)"/>
     </g>
 
-    <!-- Floating Wow -->
-    <line x1="348" y1="142" x2="386" y2="142" stroke="rgba(255,255,255,0.2)" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="3 4.5"/>
-    <circle cx="324" cy="142" r="18" fill="rgba(18,18,18,0.68)" stroke="rgba(255,255,255,0.18)" stroke-width="1"/>
-    <g transform="translate(313 131) scale(0.916667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-      <circle cx="12" cy="12" r="9.5"/>
-      <circle cx="9" cy="9.5" r="0.7" fill="#ffffff"/>
-      <circle cx="15" cy="9.5" r="0.7" fill="#ffffff"/>
-      <ellipse cx="12" cy="15.2" rx="2.1" ry="2.4"/>
+    <!-- 3. Floating Wow (Astonished) -->
+    <line x1="346" y1="142" x2="386" y2="142" stroke="rgba(255,255,255,0.2)" stroke-width="1.2" stroke-linecap="round" stroke-dasharray="3 4.5"/>
+    <g transform="translate(309 125) scale(1.06)" filter="url(#emojiShadow)">
+      <circle cx="16" cy="16" r="14" fill="url(#emojiFace)"/>
+      <!-- Raised brows -->
+      <path d="M8.6 9.7c1.2-1.2 2.9-1.4 4.1-.7" fill="none" stroke="#5b3410" stroke-width="1.5" stroke-linecap="round"/>
+      <path d="M23.4 9.7c-1.2-1.2-2.9-1.4-4.1-.7" fill="none" stroke="#5b3410" stroke-width="1.5" stroke-linecap="round"/>
+      <!-- Eyes -->
+      <ellipse cx="11.2" cy="13.5" rx="1.8" ry="2.2" fill="#4a2b0d"/>
+      <ellipse cx="20.8" cy="13.5" rx="1.8" ry="2.2" fill="#4a2b0d"/>
+      <!-- Open O mouth -->
+      <ellipse cx="16" cy="22" rx="3.4" ry="4.4" fill="#5b2210"/>
     </g>
 
-    <!-- Secondary Floating Fire -->
-    <line x1="210" y1="150" x2="240" y2="150" stroke="rgba(255,255,255,0.15)" stroke-width="1.1" stroke-linecap="round" stroke-dasharray="2.5 4"/>
-    <circle cx="188" cy="150" r="15.5" fill="rgba(18,18,18,0.56)" stroke="rgba(255,255,255,0.15)" stroke-width="1"/>
-    <g transform="translate(178.5 140.5) scale(0.791667)" fill="none" stroke="rgba(255,255,255,0.88)" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M12 2.5c2.2 3.1 6.5 6.2 6.5 11.1a6.5 6.5 0 0 1-13 0c0-2.6 1.2-4.6 2.6-6 .2 1.8 1 2.9 2 3.2C9.8 8.3 10.6 5.2 12 2.5Z"/>
+    <!-- 4. Secondary Floating Fire (smaller, softer depth) -->
+    <line x1="208" y1="150" x2="238" y2="150" stroke="rgba(255,255,255,0.16)" stroke-width="1.1" stroke-linecap="round" stroke-dasharray="2.5 4"/>
+    <g transform="translate(174 134) scale(0.92)" opacity="0.92" filter="url(#emojiShadow)">
+      <path d="M16 2c.6 4.4 4.2 7.2 7.1 11.1 2.2 3 2.9 6.1 2.4 9.1C24.4 28.4 20.6 32 16 32s-8.4-3.6-9.5-9.8c-.5-2.7.2-5.4 1.8-7.6.2 2.2 1.2 3.8 2.8 4.4C10 14.3 12 7.6 16 2Z" fill="url(#fireOuter)"/>
+      <path d="M16.4 13.6c1.5 2.4 3.4 4.4 4.1 7.1.8 2.9-.1 6.1-2.1 7.8-1 .9-2.2 1.3-3.4 1.3-2.5 0-4.7-1.9-5-4.7-.2-2 .7-4 2.2-5.4.1 1 .5 1.8 1.2 2.2.2-2.8 1.2-5.9 3-8.3Z" fill="url(#fireInner)"/>
     </g>
 
     <!-- Progress Bar -->
@@ -146,7 +178,6 @@
     </g>
 
     <!-- Right: AI + Fullscreen -->
-    <circle cx="352" cy="267" r="13.5" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>
     <g transform="translate(343.5 258.5) scale(0.708333)" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
       <rect width="20" height="15" x="2" y="4.5" rx="3"/>
       <path d="M7.2 15.5 9.7 8.5l2.5 7"/>
@@ -154,7 +185,6 @@
       <path d="M15.8 8.5v7"/>
     </g>
 
-    <circle cx="386" cy="267" r="13.5" fill="rgba(255,255,255,0.08)" stroke="rgba(255,255,255,0.14)" stroke-width="1"/>
     <g transform="translate(378 259) scale(0.666667)" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <path d="M8 3H5a2 2 0 0 0-2 2v3"/>
       <path d="M21 8V5a2 2 0 0 0-2-2h-3"/>

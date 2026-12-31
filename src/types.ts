@@ -6,6 +6,8 @@ export interface MediaCategoryOption {
 export const MEDIA_CATEGORIES: MediaCategoryOption[] = [
   { id: "all", label: "All" },
   { id: "hk", label: "HK" },
+  { id: "jp", label: "JP" },
+  { id: "kr", label: "KR" },
   { id: "action", label: "Action" },
   { id: "scifi", label: "Sci-Fi" },
   { id: "comedy", label: "Comedy" },
@@ -67,6 +69,8 @@ export function normalizeCategoryId(cat?: string | null): string {
   if (!cat || cat === "all") return "all";
   const g = cat.toLowerCase().trim();
   if (g === "hk") return "hk";
+  if (g === "jp") return "jp";
+  if (g === "kr") return "kr";
   if (g === "28" || g === "10759" || g === "action") return "action";
   if (g === "878" || g === "10765" || g === "scifi" || g === "sci-fi") return "scifi";
   if (g === "35" || g === "comedy") return "comedy";
@@ -121,6 +125,7 @@ export interface MediaDetails extends MediaItem {
   tagline: string;
   number_of_seasons?: number;
   number_of_episodes?: number;
+  status?: string;
   cast?: string[];
   origin_country?: string[];
   production_countries?: { iso_3166_1: string; name: string }[];

@@ -18,6 +18,7 @@ import { initRouter, navigate, remountCurrentRoute } from "./router";
 import { pullSyncState } from "./sync";
 import {
   applyIndicatorPosition,
+  getBrowseMetrics,
   kickIosStandaloneBlurFix,
   syncIosStandaloneViewport,
 } from "./utils";
@@ -116,11 +117,15 @@ function isVisibleFocusable(el: HTMLElement): boolean {
 
 function getSpatialCandidates(): HTMLElement[] {
   // Scope focus traversal when a modal, episode popover, or speed menu overlay is active
+  const npPopover = document.querySelector<HTMLElement>(".now-playing-popover:not([hidden])");
+  const npHasFocusable = Boolean(
+    npPopover?.querySelector('a[href], button:not(:disabled), input:not(:disabled), [tabindex="0"]')
+  );
   const scope: ParentNode =
     document.querySelector(".modal-backdrop") ||
     document.querySelector(".wp-popover:not([hidden])") ||
     document.querySelector(".episodes-popover") ||
-    document.querySelector(".now-playing-popover:not([hidden])") ||
+    (npHasFocusable ? npPopover : null) ||
     document.querySelector(".pctrl-react-menu:not([hidden])") ||
     document.querySelector(".pctrl-menu:not([hidden])") ||
     document;
@@ -149,8 +154,12 @@ function findBestSpatialCandidate(
   let best: HTMLElement | null = null;
   let bestScore = Infinity;
 
+  const inMediaGridHorizontal =
+    Boolean(current.closest(".media-grid")) && (dir === "left" || dir === "right");
+
   for (const cand of candidates) {
     if (cand === current) continue;
+    if (inMediaGridHorizontal && !cand.closest(".media-grid")) continue;
     const r = cand.getBoundingClientRect();
     const cx = r.left + r.width / 2;
     const cy = r.top + r.height / 2;
@@ -198,6 +207,7 @@ function findBestSpatialCandidate(
     }
 
     if (!valid) continue;
+    if (inMediaGridHorizontal && sameBandOverlap <= 0) continue;
 
     // Heavily favor elements aligned in the same row/column before jumping across sections
     const bandPenalty = sameBandOverlap > 0 ? 0 : 1000;
@@ -279,14 +289,22 @@ function attachSpatialNavigation() {
       return;
     }
 
-    // Inside text input: keep ArrowLeft/ArrowRight/ArrowUp for caret except Sync code input ArrowUp
+    // Inside text/range input: keep ArrowLeft/ArrowRight for caret/slider; allow ArrowUp/Down escape on select inputs
     if (
       active instanceof HTMLInputElement ||
       active instanceof HTMLTextAreaElement
     ) {
+      const isRange = active instanceof HTMLInputElement && active.type === "range";
       const allowArrowUp =
-        dir === "up" && active.classList.contains("sync-code-input");
-      if (!allowArrowUp && (dir === "left" || dir === "right" || dir === "up")) {
+        dir === "up" &&
+        (isRange ||
+          active.classList.contains("sync-code-input") ||
+          active.classList.contains("wp-code-input") ||
+          active.id === "manual-search-input");
+      if (isRange && (dir === "left" || dir === "right")) {
+        return;
+      }
+      if (!isRange && !allowArrowUp && (dir === "left" || dir === "right" || dir === "up")) {
         return;
       }
     }
@@ -314,6 +332,7 @@ function attachSpatialNavigation() {
     } else if (dir === "left" || dir === "right") {
       const browsePage = active.closest<HTMLElement>(".browse-page");
       if (browsePage && active.closest(".media-grid")) {
+        e.preventDefault();
         browsePage.dispatchEvent(
           new CustomEvent("grid-edge-page", { detail: { dir } })
         );
@@ -517,14 +536,33 @@ function bootstrap() {
     const hasActiveTab = rawIndex !== -1;
     const activeIndex = hasActiveTab ? rawIndex : 0;
 
-    const isMobileNav = window.innerWidth < 640;
+    const metrics = getBrowseMetrics(window.innerWidth, window.innerHeight);
+    const isMobileNav = metrics.isMobile;
+    const isCompactDesk = metrics.isCompactDesktop;
     const navTabCount = NAV_ITEMS.length;
-    const navTabGap = isMobileNav ? 4 : 8;
+    const navTabGap = metrics.navTabGap;
+    const maxNavTabW = metrics.maxNavTabW;
     const navTabWidth = isMobileNav
-      ? Math.max(54, Math.min(72, Math.floor((window.innerWidth - 42) / navTabCount)))
+      ? Math.max(54, Math.min(maxNavTabW, Math.floor((window.innerWidth - 42) / navTabCount)))
       : browseWp
-      ? Math.max(68, Math.min(132, Math.floor((window.innerWidth - 270) / navTabCount)))
-      : Math.max(76, Math.min(132, Math.floor((window.innerWidth - 190) / navTabCount)));
+      ? Math.max(
+          68,
+          Math.min(
+            maxNavTabW,
+            Math.floor(
+              (window.innerWidth - (isCompactDesk ? 230 : 270)) / navTabCount
+            )
+          )
+        )
+      : Math.max(
+          76,
+          Math.min(
+            maxNavTabW,
+            Math.floor(
+              (window.innerWidth - (isCompactDesk ? 166 : 190)) / navTabCount
+            )
+          )
+        );
 
     bottomNav.setAttribute("aria-label", t("nav.aria"));
     indicator.classList.toggle("is-hidden", !hasActiveTab);
@@ -546,11 +584,13 @@ function bootstrap() {
 
     const activeLang = getLang();
     const langIdx = activeLang === "zh" ? 1 : 0;
+    const langBtnW = metrics.langBtnW;
     langToggle.setAttribute("aria-label", t("lang.aria"));
     applyIndicatorPosition(
       langIndicator,
-      `translate3d(${langIdx * 46}px, 0, 0)`,
-      animate
+      `translate3d(${langIdx * (langBtnW + 4)}px, 0, 0)`,
+      animate,
+      langBtnW
     );
     LANG_OPTIONS.forEach((opt) => {
       const btn = langBtns.get(opt.id);
