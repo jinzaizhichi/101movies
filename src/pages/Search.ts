@@ -26,6 +26,8 @@ import type { ViewCleanup } from "./Home";
 import authorNoteRaw from "../../NOTE.txt?raw";
 
 const AUTHOR_NOTE = authorNoteRaw.trim();
+// 私人自用隐藏公开站联系/防迷路/APK 卡片，同时避免无意义的 /api/stats 请求
+const SHOW_PUBLIC_SEARCH_CARD = false;
 
 interface PulseStats {
   views: number;
@@ -783,7 +785,7 @@ export function mount(container: HTMLElement): ViewCleanup {
       emptyWrap.innerHTML = `<p class="empty-state-title">${escapeHtml(
         t("search.noResultsTitle", { query: trimmed }),
       )}</p><p class="empty-state-desc">${escapeHtml(t("search.noResultsDesc"))}</p>`;
-    } else {
+    } else if (SHOW_PUBLIC_SEARCH_CARD) {
       const emptyStack = document.createElement("div");
       emptyStack.className = "search-empty-stack";
 
@@ -963,7 +965,7 @@ export function mount(container: HTMLElement): ViewCleanup {
 
   syncClearButton();
 
-  if (!pulseFetchStarted && typeof window !== "undefined") {
+  if (SHOW_PUBLIC_SEARCH_CARD && !pulseFetchStarted && typeof window !== "undefined") {
     pulseFetchStarted = true;
     fetch(appendApiToken("/api/stats"), { cache: "default" })
       .then((res) => {
